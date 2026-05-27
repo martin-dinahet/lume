@@ -1,10 +1,17 @@
 export type TokenType =
   // Keywords
   | "LET_KEYWORD"
+  | "CONST_KEYWORD"
   | "FN_KEYWORD"
   | "IF_KEYWORD"
   | "ELSE_KEYWORD"
+  | "MATCH_KEYWORD"
   | "RETURN_KEYWORD"
+  | "STATIC_KEYWORD"
+  | "STRUCT_KEYWORD"
+  | "ENUM_KEYWORD"
+  | "IMPL_KEYWORD"
+  | "FOR_KEYWORD"
 
   // Literals
   | "NUMBER_LITERAL"
@@ -63,6 +70,7 @@ export type TokenType =
   // Punctuation
   | "SEMICOLON_SYMBOL"
   | "COLON_SYMBOL"
+  | "DOUBLE_COLON_SYMBOL"
   | "COMMA_SYMBOL"
   | "DOT_SYMBOL"
   | "SPREAD_SYMBOL"

@@ -14,5 +14,7 @@ export type FunctionSignature = {
   qualifiedName: string;
   params: FunctionParamSignature[];
   returnType: TypeReference;
-  kind: "native" | "user";
+  errorType?: TypeReference;
+  optionType?: TypeReference;
+  kind: "native" | "user" | "method";
 };

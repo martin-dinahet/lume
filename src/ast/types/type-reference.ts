@@ -7,8 +7,13 @@ export type PrimitiveTypeReference = {
 
 export type GenericTypeReference = {
   type: "GENERIC_TYPE";
-  name: "Result";
+  name: "Result" | "Option";
   args: TypeReference[];
 };
 
-export type TypeReference = PrimitiveTypeReference | GenericTypeReference;
+export type NamedTypeReference = {
+  type: "NAMED_TYPE";
+  name: string;
+};
+
+export type TypeReference = PrimitiveTypeReference | GenericTypeReference | NamedTypeReference;

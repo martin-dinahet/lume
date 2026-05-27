@@ -12,7 +12,7 @@ export const STDLIB_FUNCTIONS: StdlibFunction[] = [
     returnType: resultType(VOID_TYPE, PRINT_ERROR_TYPE),
     nativeName: "__ls_std_print",
     runtimeSource: `function __ls_std_print(...values) {
-  console.log(...values);
+  console.log(...values.map(__ls_display));
   return __ls_ok(undefined);
 }`,
   },

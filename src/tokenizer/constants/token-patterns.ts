@@ -3,10 +3,17 @@ import type { TokenType } from "../types/token-type";
 export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   // Keywords
   ["LET_KEYWORD", /^\blet\b/],
+  ["CONST_KEYWORD", /^\bconst\b/],
   ["FN_KEYWORD", /^\bfn\b/],
   ["IF_KEYWORD", /^\bif\b/],
   ["ELSE_KEYWORD", /^\belse\b/],
+  ["MATCH_KEYWORD", /^\bmatch\b/],
   ["RETURN_KEYWORD", /^\breturn\b/],
+  ["STATIC_KEYWORD", /^\bstatic\b/],
+  ["STRUCT_KEYWORD", /^\bstruct\b/],
+  ["ENUM_KEYWORD", /^\benum\b/],
+  ["IMPL_KEYWORD", /^\bimpl\b/],
+  ["FOR_KEYWORD", /^\bfor\b/],
 
   // Literals
   ["NUMBER_LITERAL", /^\d+(\.\d+)?/],
@@ -76,6 +83,7 @@ export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   ["SPREAD_SYMBOL", /^\.\.\./],
   ["DOT_SYMBOL", /^\./],
   ["SEMICOLON_SYMBOL", /^;/],
+  ["DOUBLE_COLON_SYMBOL", /^::/],
   ["COLON_SYMBOL", /^:/],
   ["COMMA_SYMBOL", /^,/],
   ["QUESTION_SYMBOL", /^\?/],
