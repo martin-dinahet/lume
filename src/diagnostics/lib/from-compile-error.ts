@@ -61,6 +61,21 @@ export function diagnosticFromCompileError(error: CompileError): Diagnostic {
             primary: { position: error.error.position, length: error.error.length },
           };
 
+        case "UNKNOWN_TYPE":
+          return {
+            severity: "error",
+            message: `unknown type \`${error.error.name}\``,
+            primary: { position: error.error.position, length: error.error.length },
+            help: ["supported types: `num`"],
+          };
+
+        case "TYPE_MISMATCH":
+          return {
+            severity: "error",
+            message: `expected \`${error.error.expected}\`, got \`${error.error.got}\``,
+            primary: { position: error.error.position, length: error.error.length },
+          };
+
         case "EXPECTED_PROGRAM":
           return {
             severity: "error",
@@ -105,6 +120,7 @@ function readableToken(value: string): string {
     ["DIV_SYMBOL", "`/`"],
     ["MOD_SYMBOL", "`%`"],
     ["POW_SYMBOL", "`**`"],
+    ["COLON_SYMBOL", "`:`"],
     ["LPAREN_SYMBOL", "`(`"],
     ["RPAREN_SYMBOL", "`)`"],
     ["SEMICOLON_SYMBOL", "`;`"],

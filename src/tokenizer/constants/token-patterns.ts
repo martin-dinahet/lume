@@ -10,6 +10,7 @@ export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   ["MUL_SYMBOL", /^\*/],
   ["DIV_SYMBOL", /^\//],
   ["MOD_SYMBOL", /^%/],
+  ["COLON_SYMBOL", /^:/],
   ["ASSIGN_SYMBOL", /^=/],
   ["LPAREN_SYMBOL", /^\(/],
   ["RPAREN_SYMBOL", /^\)/],

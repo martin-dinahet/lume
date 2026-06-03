@@ -17,7 +17,8 @@ Each stage returns a `Result`, so compiler failures stay attached to the stage t
 
 The remaining language is:
 
-- variable assignment statements without type annotations
+- variable assignment statements
+- optional `num` type annotations on assignments
 - numeric expressions
 - binary operations on numbers
 
@@ -25,7 +26,7 @@ Example:
 
 ```lite
 let total = 1 + 2 * 3;
-let doubled = total * 2;
+let doubled: num = total * 2;
 ```
 
 ## AST
@@ -35,21 +36,34 @@ The shared AST is:
 ```ts
 type Node =
   | { type: "PROGRAM"; body: Node[] }
-  | { type: "VARIABLE_DECLARATION"; name: string; namePosition: number; nameLength: number; value: Node }
+  | {
+      type: "VARIABLE_DECLARATION";
+      name: string;
+      namePosition: number;
+      nameLength: number;
+      annotation?: TypeAnnotation;
+      value: Node;
+    }
   | { type: "BINARY_EXPRESSION"; left: Node; operator: string; right: Node }
   | { type: "IDENTIFIER"; name: string; position: number; length: number }
   | { type: "NUMBER_LITERAL"; value: number; position: number; length: number };
+
+type TypeAnnotation = {
+  name: string;
+  position: number;
+  length: number;
+};
 ```
 
 ## Stages
 
-The tokenizer recognizes `let`, identifiers, number literals, assignment, semicolons, parentheses, and numeric operators.
+The tokenizer recognizes `let`, identifiers, number literals, annotations, assignment, semicolons, parentheses, and numeric operators.
 
-The parser accepts a program as a list of `let` assignments. Expressions are parsed with numeric operator precedence, with exponentiation right-associative.
+The parser accepts a program as a list of `let` assignments with optional `num` annotations. Expressions are parsed with numeric operator precedence, with exponentiation right-associative.
 
-The typechecker tracks assigned names and ensures identifiers refer to previous assignments. Since the language only has numbers, every successful expression has the `Number` type.
+The typechecker tracks assigned names as typed local bindings and ensures identifiers refer to previous assignments. Source annotations are resolved to internal compiler types. Since the language only has `num`, every successful expression has the `num` type.
 
-The transpiler emits JavaScript `let` declarations and parenthesized binary expressions.
+The transpiler emits JavaScript `let` declarations and parenthesized binary expressions. Type annotations are erased.
 
 ## Diagnostics
 

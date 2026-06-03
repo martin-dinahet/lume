@@ -1,2 +1,1 @@
-let x = 3;
-let y = x * 2 + 1;
+let a: num = 5;

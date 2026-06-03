@@ -1,17 +1,9 @@
 import { err, ok, type Result } from "@punpun-dev/ts-result";
-import type { Node } from "../../ast";
+import type { Node, TypeAnnotation } from "../../ast";
 import type { Token, TokenType } from "../../tokenizer";
 import { BINARY_OPERATORS } from "../constants/binary-operators";
+import { PRECEDENCE } from "../constants/precedence";
 import type { ParserError } from "../types/parser-error";
-
-const PRECEDENCE = new Map<TokenType, number>([
-  ["ADD_SYMBOL", 1],
-  ["SUB_SYMBOL", 1],
-  ["MUL_SYMBOL", 2],
-  ["DIV_SYMBOL", 2],
-  ["MOD_SYMBOL", 2],
-  ["POW_SYMBOL", 3],
-]);
 
 export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserError> {
   let position = 0;
@@ -92,6 +84,19 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
     const name = consume("IDENTIFIER");
     if (name.isErr()) return name;
 
+    let annotation: TypeAnnotation | undefined;
+    if (match("COLON_SYMBOL")) {
+      const typeName = consume("IDENTIFIER");
+      if (typeName.isErr()) return typeName;
+
+      const typeNameToken = typeName.unwrap();
+      annotation = {
+        name: typeNameToken.value,
+        position: typeNameToken.position,
+        length: typeNameToken.value.length,
+      };
+    }
+
     const equals = consume("ASSIGN_SYMBOL");
     if (equals.isErr()) return equals;
 
@@ -107,6 +112,7 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
       name: nameToken.value,
       namePosition: nameToken.position,
       nameLength: nameToken.value.length,
+      ...(annotation ? { annotation } : {}),
       value: value.unwrap(),
     });
   }
