@@ -1,6 +1,7 @@
 export type TokenType =
   | "LET_KEYWORD"
   | "NUMBER_LITERAL"
+  | "STRING_LITERAL"
   | "IDENTIFIER"
   | "ADD_SYMBOL"
   | "SUB_SYMBOL"

@@ -66,7 +66,7 @@ export function diagnosticFromCompileError(error: CompileError): Diagnostic {
             severity: "error",
             message: `unknown type \`${error.error.name}\``,
             primary: { position: error.error.position, length: error.error.length },
-            help: ["supported types: `num`"],
+            help: ["supported types: `num`, `str`"],
           };
 
         case "TYPE_MISMATCH":
@@ -100,7 +100,7 @@ function helpForUnexpectedEof(expected: string): string[] {
     case "SEMICOLON_SYMBOL":
       return ["terminate the assignment with `;`"];
     case "expression":
-      return ["add a number, identifier, or parenthesized expression here"];
+      return ["add a number, string, identifier, or parenthesized expression here"];
     case "RPAREN_SYMBOL":
       return ["close the parenthesized expression with `)`"];
     default:
@@ -114,6 +114,7 @@ function readableToken(value: string): string {
     ["LET_KEYWORD", "`let`"],
     ["IDENTIFIER", "identifier"],
     ["NUMBER_LITERAL", "number"],
+    ["STRING_LITERAL", "string"],
     ["ADD_SYMBOL", "`+`"],
     ["SUB_SYMBOL", "`-`"],
     ["MUL_SYMBOL", "`*`"],

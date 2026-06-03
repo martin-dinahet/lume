@@ -1,1 +1,1 @@
-export type LiteType = { kind: "num" };
+export type LiteType = { kind: "num" } | { kind: "str" };

@@ -18,8 +18,9 @@ Each stage returns a `Result`, so compiler failures stay attached to the stage t
 The remaining language is:
 
 - variable assignment statements
-- optional `num` type annotations on assignments
+- optional `num` and `str` type annotations on assignments
 - numeric expressions
+- string literals
 - binary operations on numbers
 
 Example:
@@ -27,6 +28,7 @@ Example:
 ```lite
 let total = 1 + 2 * 3;
 let doubled: num = total * 2;
+let label: str = "total";
 ```
 
 ## AST
@@ -46,7 +48,8 @@ type Node =
     }
   | { type: "BINARY_EXPRESSION"; left: Node; operator: string; right: Node }
   | { type: "IDENTIFIER"; name: string; position: number; length: number }
-  | { type: "NUMBER_LITERAL"; value: number; position: number; length: number };
+  | { type: "NUMBER_LITERAL"; value: number; position: number; length: number }
+  | { type: "STRING_LITERAL"; value: string; position: number; length: number };
 
 type TypeAnnotation = {
   name: string;
@@ -57,11 +60,11 @@ type TypeAnnotation = {
 
 ## Stages
 
-The tokenizer recognizes `let`, identifiers, number literals, annotations, assignment, semicolons, parentheses, and numeric operators.
+The tokenizer recognizes `let`, identifiers, number literals, string literals, annotations, assignment, semicolons, parentheses, and numeric operators.
 
-The parser accepts a program as a list of `let` assignments with optional `num` annotations. Expressions are parsed with numeric operator precedence, with exponentiation right-associative.
+The parser accepts a program as a list of `let` assignments with optional annotations. Expressions are parsed with numeric operator precedence, with exponentiation right-associative.
 
-The typechecker tracks assigned names as typed local bindings and ensures identifiers refer to previous assignments. Source annotations are resolved to internal compiler types. Since the language only has `num`, every successful expression has the `num` type.
+The typechecker tracks assigned names as typed local bindings and ensures identifiers refer to previous assignments. Source annotations are resolved to internal compiler types. Binary operators currently require `num` operands and produce `num`.
 
 The transpiler emits JavaScript `let` declarations and parenthesized binary expressions. Type annotations are erased.
 

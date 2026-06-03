@@ -3,6 +3,7 @@ import type { TokenType } from "../types/token-type";
 export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   ["LET_KEYWORD", /^\blet\b/],
   ["NUMBER_LITERAL", /^\d+(\.\d+)?/],
+  ["STRING_LITERAL", /^"(?:\\["\\/bfnrt]|\\u[0-9a-fA-F]{4}|[^"\\])*"/],
   ["IDENTIFIER", /^[a-zA-Z_][a-zA-Z0-9_]*/],
   ["POW_SYMBOL", /^\*\*/],
   ["ADD_SYMBOL", /^\+/],

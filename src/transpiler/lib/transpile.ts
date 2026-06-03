@@ -47,6 +47,9 @@ export function transpile(ast: Node): Result<string, TranspilerError> {
       case "NUMBER_LITERAL":
         return ok(String(node.value));
 
+      case "STRING_LITERAL":
+        return ok(JSON.stringify(node.value));
+
       default:
         return err({ type: "UNSUPPORTED_NODE", nodeType: node.type });
     }

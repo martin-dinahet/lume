@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "@punpun-dev/ts-result";
 import type { Node, TypeAnnotation } from "../../ast";
-import { NUM_TYPE } from "../constants/lite-types";
+import { LITE_TYPES, NUM_TYPE, STR_TYPE } from "../constants/lite-types";
 import type { LiteType } from "../types/lite-type";
 import type { LocalBinding } from "../types/local-binding";
 import type { TypecheckerError } from "../types/typechecker-error";
@@ -55,6 +55,9 @@ export function typecheck(ast: Node): Result<Node, TypecheckerError> {
       case "NUMBER_LITERAL":
         return ok(NUM_TYPE);
 
+      case "STRING_LITERAL":
+        return ok(STR_TYPE);
+
       case "IDENTIFIER": {
         const local = locals.get(node.name);
         return local
@@ -86,7 +89,8 @@ export function typecheck(ast: Node): Result<Node, TypecheckerError> {
   }
 
   function resolveTypeAnnotation(annotation: TypeAnnotation): Result<LiteType, TypecheckerError> {
-    if (annotation.name === "num") return ok(NUM_TYPE);
+    const type = LITE_TYPES.get(annotation.name);
+    if (type) return ok(type);
 
     return err({
       type: "UNKNOWN_TYPE",
@@ -124,6 +128,7 @@ export function typecheck(ast: Node): Result<Node, TypecheckerError> {
     switch (node.type) {
       case "IDENTIFIER":
       case "NUMBER_LITERAL":
+      case "STRING_LITERAL":
         return { position: node.position, length: node.length };
 
       case "BINARY_EXPRESSION": {

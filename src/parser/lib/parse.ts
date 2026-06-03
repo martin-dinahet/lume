@@ -154,6 +154,16 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
       });
     }
 
+    if (match("STRING_LITERAL")) {
+      const token = previous();
+      return ok({
+        type: "STRING_LITERAL",
+        value: JSON.parse(token.value) as string,
+        position: token.position,
+        length: token.value.length,
+      });
+    }
+
     if (match("IDENTIFIER")) {
       const identifier = previous();
       return ok({

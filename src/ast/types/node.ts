@@ -12,4 +12,5 @@ export type Node =
     }
   | { type: "BINARY_EXPRESSION"; left: Node; operator: string; right: Node }
   | { type: "IDENTIFIER"; name: string; position: number; length: number }
-  | { type: "NUMBER_LITERAL"; value: number; position: number; length: number };
+  | { type: "NUMBER_LITERAL"; value: number; position: number; length: number }
+  | { type: "STRING_LITERAL"; value: string; position: number; length: number };
