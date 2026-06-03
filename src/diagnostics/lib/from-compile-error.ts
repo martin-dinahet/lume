@@ -1,0 +1,122 @@
+import type { CompileError } from "../../compiler";
+import type { Diagnostic } from "../types/diagnostic";
+
+export function diagnosticFromCompileError(error: CompileError): Diagnostic {
+  switch (error.stage) {
+    case "cli":
+      return {
+        severity: "error",
+        message: "missing input file",
+      };
+
+    case "file":
+      return {
+        severity: "error",
+        message: `could not read ${error.error.path}: ${error.error.message}`,
+      };
+
+    case "tokenizer":
+      return {
+        severity: "error",
+        message: `unexpected character ${JSON.stringify(error.error.input[error.error.position] ?? "")}`,
+        primary: { position: error.error.position, length: 1 },
+      };
+
+    case "parser":
+      if (error.error.type === "UNEXPECTED_EOF") {
+        return {
+          severity: "error",
+          message: `expected ${readableToken(error.error.expected)}, found end of file`,
+          primary: { position: error.error.position, length: 1 },
+          help: helpForUnexpectedEof(error.error.expected),
+        };
+      }
+
+      return {
+        severity: "error",
+        message: `unexpected ${readableToken(error.error.got)}, expected ${readableToken(error.error.expected)}`,
+        primary: { position: error.error.position, length: error.error.length },
+      };
+
+    case "typechecker":
+      switch (error.error.type) {
+        case "DUPLICATE_LOCAL":
+          return {
+            severity: "error",
+            message: `the name \`${error.error.name}\` is already defined`,
+            primary: { position: error.error.position, length: error.error.length },
+            notes: [
+              {
+                position: error.error.previousPosition,
+                length: error.error.previousLength,
+                label: `\`${error.error.name}\` was first defined here`,
+              },
+            ],
+          };
+
+        case "UNKNOWN_IDENTIFIER":
+          return {
+            severity: "error",
+            message: `cannot find \`${error.error.name}\` in this scope`,
+            primary: { position: error.error.position, length: error.error.length },
+          };
+
+        case "EXPECTED_PROGRAM":
+          return {
+            severity: "error",
+            message: `expected a program, got ${error.error.got}`,
+          };
+      }
+      return {
+        severity: "error",
+        message: "typecheck failed",
+      };
+
+    case "transpiler":
+      return {
+        severity: "error",
+        message: `cannot transpile unsupported node ${error.error.nodeType}`,
+      };
+  }
+}
+
+function helpForUnexpectedEof(expected: string): string[] {
+  switch (expected) {
+    case "SEMICOLON_SYMBOL":
+      return ["terminate the assignment with `;`"];
+    case "expression":
+      return ["add a number, identifier, or parenthesized expression here"];
+    case "RPAREN_SYMBOL":
+      return ["close the parenthesized expression with `)`"];
+    default:
+      return [];
+  }
+}
+
+function readableToken(value: string): string {
+  const readableTokens = new Map<string, string>([
+    ["ASSIGN_SYMBOL", "`=`"],
+    ["LET_KEYWORD", "`let`"],
+    ["IDENTIFIER", "identifier"],
+    ["NUMBER_LITERAL", "number"],
+    ["ADD_SYMBOL", "`+`"],
+    ["SUB_SYMBOL", "`-`"],
+    ["MUL_SYMBOL", "`*`"],
+    ["DIV_SYMBOL", "`/`"],
+    ["MOD_SYMBOL", "`%`"],
+    ["POW_SYMBOL", "`**`"],
+    ["LPAREN_SYMBOL", "`(`"],
+    ["RPAREN_SYMBOL", "`)`"],
+    ["SEMICOLON_SYMBOL", "`;`"],
+  ]);
+
+  const readable = readableTokens.get(value);
+  if (readable) return readable;
+  if (value === "expression") return "expression";
+
+  return value
+    .replace(/_KEYWORD$/, "")
+    .replace(/_SYMBOL$/, "")
+    .replace(/_LITERAL$/, " literal")
+    .toLowerCase();
+}
