@@ -68,13 +68,30 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
     const body: Node[] = [];
 
     while (!isAtEnd()) {
-      const statement = parseVariableDeclaration();
+      const statement = parseStatement();
       if (statement.isErr()) return statement;
 
       body.push(statement.unwrap());
     }
 
     return ok({ type: "PROGRAM", body });
+  }
+
+  function parseStatement(): Result<Node, ParserError> {
+    if (check("LET_KEYWORD")) return parseVariableDeclaration();
+    if (check("LBRACE_SYMBOL")) return parseBlockStatement();
+    if (check("IF_KEYWORD")) return parseIfStatement();
+
+    const token = current();
+    if (!token) return err({ type: "UNEXPECTED_EOF", expected: "statement", position: eofPosition() });
+
+    return err({
+      type: "UNEXPECTED_TOKEN",
+      expected: "statement",
+      got: token.type,
+      position: token.position,
+      length: token.value.length,
+    });
   }
 
   function parseVariableDeclaration(): Result<Node, ParserError> {
@@ -117,8 +134,52 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
     });
   }
 
+  function parseBlockStatement(): Result<Node, ParserError> {
+    const body = parseBlockBody();
+    if (body.isErr()) return body;
+
+    return ok({ type: "BLOCK_STATEMENT", body: body.unwrap() });
+  }
+
+  function parseIfStatement(): Result<Node, ParserError> {
+    const keyword = consume("IF_KEYWORD");
+    if (keyword.isErr()) return keyword;
+
+    const condition = parseExpression();
+    if (condition.isErr()) return condition;
+
+    const thenBody = parseBlockBody();
+    if (thenBody.isErr()) return thenBody;
+
+    return ok({
+      type: "IF_STATEMENT",
+      condition: condition.unwrap(),
+      thenBody: thenBody.unwrap(),
+    });
+  }
+
+  function parseBlockBody(): Result<Node[], ParserError> {
+    const leftBrace = consume("LBRACE_SYMBOL");
+    if (leftBrace.isErr()) return leftBrace;
+
+    const body: Node[] = [];
+    while (!check("RBRACE_SYMBOL")) {
+      if (isAtEnd()) return err({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: eofPosition() });
+
+      const statement = parseStatement();
+      if (statement.isErr()) return statement;
+
+      body.push(statement.unwrap());
+    }
+
+    const rightBrace = consume("RBRACE_SYMBOL");
+    if (rightBrace.isErr()) return rightBrace;
+
+    return ok(body);
+  }
+
   function parseExpression(minPrecedence = 0): Result<Node, ParserError> {
-    let expression = parsePrimary();
+    let expression = parseUnary();
     if (expression.isErr()) return expression;
 
     while (true) {
@@ -143,12 +204,40 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
     return expression;
   }
 
+  function parseUnary(): Result<Node, ParserError> {
+    if (match("NOT_SYMBOL")) {
+      const operator = previous();
+      const value = parseUnary();
+      if (value.isErr()) return value;
+
+      return ok({
+        type: "UNARY_EXPRESSION",
+        operator: operator.value,
+        value: value.unwrap(),
+        position: operator.position,
+        length: operator.value.length,
+      });
+    }
+
+    return parsePrimary();
+  }
+
   function parsePrimary(): Result<Node, ParserError> {
     if (match("NUMBER_LITERAL")) {
       const token = previous();
       return ok({
         type: "NUMBER_LITERAL",
         value: Number(token.value),
+        position: token.position,
+        length: token.value.length,
+      });
+    }
+
+    if (match("BOOLEAN_LITERAL")) {
+      const token = previous();
+      return ok({
+        type: "BOOLEAN_LITERAL",
+        value: token.value === "true",
         position: token.position,
         length: token.value.length,
       });

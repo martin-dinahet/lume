@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "litescript",
+      "name": "lume",
       "dependencies": {
         "@punpun-dev/ts-result": "^0.1.3",
       },

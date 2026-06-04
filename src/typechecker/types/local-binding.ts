@@ -1,8 +1,8 @@
 import type { TypeAnnotation } from "../../ast";
-import type { LiteType } from "./lite-type";
+import type { LumeType } from "./lume-type";
 
 export type LocalBinding = {
-  type: LiteType;
+  type: LumeType;
   position: number;
   length: number;
   annotation?: TypeAnnotation;

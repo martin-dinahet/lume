@@ -66,7 +66,7 @@ export function diagnosticFromCompileError(error: CompileError): Diagnostic {
             severity: "error",
             message: `unknown type \`${error.error.name}\``,
             primary: { position: error.error.position, length: error.error.length },
-            help: ["supported types: `num`, `str`"],
+            help: ["supported types: `Number`, `String`, `Boolean`"],
           };
 
         case "TYPE_MISMATCH":
@@ -100,7 +100,7 @@ function helpForUnexpectedEof(expected: string): string[] {
     case "SEMICOLON_SYMBOL":
       return ["terminate the assignment with `;`"];
     case "expression":
-      return ["add a number, string, identifier, or parenthesized expression here"];
+      return ["add a number, string, boolean, identifier, or parenthesized expression here"];
     case "RPAREN_SYMBOL":
       return ["close the parenthesized expression with `)`"];
     default:
@@ -112,9 +112,20 @@ function readableToken(value: string): string {
   const readableTokens = new Map<string, string>([
     ["ASSIGN_SYMBOL", "`=`"],
     ["LET_KEYWORD", "`let`"],
+    ["IF_KEYWORD", "`if`"],
     ["IDENTIFIER", "identifier"],
     ["NUMBER_LITERAL", "number"],
     ["STRING_LITERAL", "string"],
+    ["BOOLEAN_LITERAL", "boolean"],
+    ["AND_SYMBOL", "`&&`"],
+    ["OR_SYMBOL", "`||`"],
+    ["EQ_SYMBOL", "`==`"],
+    ["NEQ_SYMBOL", "`!=`"],
+    ["LTE_SYMBOL", "`<=`"],
+    ["GTE_SYMBOL", "`>=`"],
+    ["LT_SYMBOL", "`<`"],
+    ["GT_SYMBOL", "`>`"],
+    ["NOT_SYMBOL", "`!`"],
     ["ADD_SYMBOL", "`+`"],
     ["SUB_SYMBOL", "`-`"],
     ["MUL_SYMBOL", "`*`"],
@@ -124,12 +135,15 @@ function readableToken(value: string): string {
     ["COLON_SYMBOL", "`:`"],
     ["LPAREN_SYMBOL", "`(`"],
     ["RPAREN_SYMBOL", "`)`"],
+    ["LBRACE_SYMBOL", "`{`"],
+    ["RBRACE_SYMBOL", "`}`"],
     ["SEMICOLON_SYMBOL", "`;`"],
   ]);
 
   const readable = readableTokens.get(value);
   if (readable) return readable;
   if (value === "expression") return "expression";
+  if (value === "statement") return "statement";
 
   return value
     .replace(/_KEYWORD$/, "")

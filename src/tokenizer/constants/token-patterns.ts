@@ -2,9 +2,20 @@ import type { TokenType } from "../types/token-type";
 
 export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   ["LET_KEYWORD", /^\blet\b/],
+  ["IF_KEYWORD", /^\bif\b/],
+  ["BOOLEAN_LITERAL", /^(?:\btrue\b|\bfalse\b)/],
   ["NUMBER_LITERAL", /^\d+(\.\d+)?/],
   ["STRING_LITERAL", /^"(?:\\["\\/bfnrt]|\\u[0-9a-fA-F]{4}|[^"\\])*"/],
   ["IDENTIFIER", /^[a-zA-Z_][a-zA-Z0-9_]*/],
+  ["AND_SYMBOL", /^&&/],
+  ["OR_SYMBOL", /^\|\|/],
+  ["EQ_SYMBOL", /^==/],
+  ["NEQ_SYMBOL", /^!=/],
+  ["LTE_SYMBOL", /^<=/],
+  ["GTE_SYMBOL", /^>=/],
+  ["LT_SYMBOL", /^</],
+  ["GT_SYMBOL", /^>/],
+  ["NOT_SYMBOL", /^!/],
   ["POW_SYMBOL", /^\*\*/],
   ["ADD_SYMBOL", /^\+/],
   ["SUB_SYMBOL", /^-/],
@@ -15,5 +26,7 @@ export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   ["ASSIGN_SYMBOL", /^=/],
   ["LPAREN_SYMBOL", /^\(/],
   ["RPAREN_SYMBOL", /^\)/],
+  ["LBRACE_SYMBOL", /^\{/],
+  ["RBRACE_SYMBOL", /^\}/],
   ["SEMICOLON_SYMBOL", /^;/],
 ];

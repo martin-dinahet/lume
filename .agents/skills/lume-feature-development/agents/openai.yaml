@@ -1,0 +1,3 @@
+display_name: Lume Features
+short_description: Add Lume language features through the full compiler pipeline.
+default_prompt: Add a Lume language feature cleanly, updating compiler stages, diagnostics, tests, and validation.
