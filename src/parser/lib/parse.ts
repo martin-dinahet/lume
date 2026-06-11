@@ -1,112 +1,139 @@
-import { err, ok, type Result } from "@punpun-dev/ts-result";
-import type { Node, TypeAnnotation } from "../../ast";
+import { Option } from "@punpun-dev/ts-option";
+import { Result } from "@punpun-dev/ts-result";
+import type {
+  BinaryExpressionNode,
+  BlockStatementNode,
+  BooleanLiteralNode,
+  IdentifierNode,
+  IfStatementNode,
+  Node,
+  NumberLiteralNode,
+  ProgramNode,
+  StringLiteralNode,
+  TypeAnnotation,
+  UnaryExpressionNode,
+  VariableDeclarationNode,
+} from "../../ast";
 import type { Token, TokenType } from "../../tokenizer";
 import { BINARY_OPERATORS } from "../constants/binary-operators";
 import { PRECEDENCE } from "../constants/precedence";
 import type { ParserError } from "../types/parser-error";
 
-export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserError> {
-  let position = 0;
+export class Parser {
+  private position = 0;
 
-  function current(): Token | undefined {
-    return tokens[position];
+  private constructor(
+    private readonly tokens: Token[],
+    private readonly sourceLength: number,
+  ) {}
+
+  static parse(tokens: Token[], sourceLength = 0): Result<Node, ParserError> {
+    return new Parser(tokens, sourceLength).parseProgram();
   }
 
-  function isAtEnd(): boolean {
-    return position >= tokens.length;
+  private current(): Option<Token> {
+    return Option.fromNullable(this.tokens[this.position]);
   }
 
-  function advance(): Token {
-    const token = current();
-    if (!token) throw new Error("Cannot advance past the end of the token stream.");
-
-    position += 1;
-    return token;
+  private isAtEnd(): boolean {
+    return this.position >= this.tokens.length;
   }
 
-  function previous(): Token {
-    const token = tokens[position - 1];
-    if (!token) throw new Error("Cannot read a previous token before parsing starts.");
+  private advance(): Token {
+    const token = this.current();
+    if (token.isNone()) throw new Error("Cannot advance past the end of the token stream.");
 
-    return token;
+    this.position += 1;
+    return this.unwrapOption(token, "Cannot advance past the end of the token stream.");
   }
 
-  function eofPosition(): number {
-    const token = tokens[position - 1];
-    if (!token) return sourceLength;
+  private previous(): Token {
+    const token = Option.fromNullable(this.tokens[this.position - 1]);
+    if (token.isNone()) throw new Error("Cannot read a previous token before parsing starts.");
 
-    return token.position + token.value.length;
+    return this.unwrapOption(token, "Cannot read a previous token before parsing starts.");
   }
 
-  function check(type: TokenType): boolean {
-    return current()?.type === type;
+  private eofPosition(): number {
+    const token = Option.fromNullable(this.tokens[this.position - 1]);
+    if (token.isNone()) return this.sourceLength;
+
+    const previous = this.unwrapOption(token, "Cannot read a previous token before parsing starts.");
+    return previous.position + previous.value.length;
   }
 
-  function match(type: TokenType): boolean {
-    if (!check(type)) return false;
+  private check(type: TokenType): boolean {
+    const token = this.current();
+    return token.isSome() && this.unwrapOption(token, "Cannot check an empty token.").type === type;
+  }
 
-    advance();
+  private match(type: TokenType): boolean {
+    if (!this.check(type)) return false;
+
+    this.advance();
     return true;
   }
 
-  function consume(type: TokenType): Result<Token, ParserError> {
-    if (check(type)) return ok(advance());
+  private consume(type: TokenType): Result<Token, ParserError> {
+    if (this.check(type)) return Result.success(this.advance());
 
-    const token = current();
-    if (!token) return err({ type: "UNEXPECTED_EOF", expected: type, position: eofPosition() });
+    const token = this.current();
+    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected: type, position: this.eofPosition() });
 
-    return err({
+    const current = this.unwrapOption(token, "Cannot consume an empty token.");
+    return Result.failure({
       type: "UNEXPECTED_TOKEN",
       expected: type,
-      got: token.type,
-      position: token.position,
-      length: token.value.length,
+      got: current.type,
+      position: current.position,
+      length: current.value.length,
     });
   }
 
-  function parseProgram(): Result<Node, ParserError> {
+  private parseProgram(): Result<ProgramNode, ParserError> {
     const body: Node[] = [];
 
-    while (!isAtEnd()) {
-      const statement = parseStatement();
-      if (statement.isErr()) return statement;
+    while (!this.isAtEnd()) {
+      const statement = this.parseStatement();
+      if (statement.isFailure()) return statement;
 
-      body.push(statement.unwrap());
+      body.push(statement.unwrapOrThrow());
     }
 
-    return ok({ type: "PROGRAM", body });
+    return Result.success({ type: "PROGRAM", body });
   }
 
-  function parseStatement(): Result<Node, ParserError> {
-    if (check("LET_KEYWORD")) return parseVariableDeclaration();
-    if (check("LBRACE_SYMBOL")) return parseBlockStatement();
-    if (check("IF_KEYWORD")) return parseIfStatement();
+  private parseStatement(): Result<Node, ParserError> {
+    if (this.check("LET_KEYWORD")) return this.parseVariableDeclaration();
+    if (this.check("LBRACE_SYMBOL")) return this.parseBlockStatement();
+    if (this.check("IF_KEYWORD")) return this.parseIfStatement();
 
-    const token = current();
-    if (!token) return err({ type: "UNEXPECTED_EOF", expected: "statement", position: eofPosition() });
+    const token = this.current();
+    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected: "statement", position: this.eofPosition() });
 
-    return err({
+    const current = this.unwrapOption(token, "Cannot parse an empty statement.");
+    return Result.failure({
       type: "UNEXPECTED_TOKEN",
       expected: "statement",
-      got: token.type,
-      position: token.position,
-      length: token.value.length,
+      got: current.type,
+      position: current.position,
+      length: current.value.length,
     });
   }
 
-  function parseVariableDeclaration(): Result<Node, ParserError> {
-    const keyword = consume("LET_KEYWORD");
-    if (keyword.isErr()) return keyword;
+  private parseVariableDeclaration(): Result<VariableDeclarationNode, ParserError> {
+    const keyword = this.consume("LET_KEYWORD");
+    if (keyword.isFailure()) return keyword;
 
-    const name = consume("IDENTIFIER");
-    if (name.isErr()) return name;
+    const name = this.consume("IDENTIFIER");
+    if (name.isFailure()) return name;
 
     let annotation: TypeAnnotation | undefined;
-    if (match("COLON_SYMBOL")) {
-      const typeName = consume("IDENTIFIER");
-      if (typeName.isErr()) return typeName;
+    if (this.match("COLON_SYMBOL")) {
+      const typeName = this.consume("IDENTIFIER");
+      if (typeName.isFailure()) return typeName;
 
-      const typeNameToken = typeName.unwrap();
+      const typeNameToken = typeName.unwrapOrThrow();
       annotation = {
         name: typeNameToken.value,
         position: typeNameToken.position,
@@ -114,176 +141,192 @@ export function parse(tokens: Token[], sourceLength = 0): Result<Node, ParserErr
       };
     }
 
-    const equals = consume("ASSIGN_SYMBOL");
-    if (equals.isErr()) return equals;
+    const equals = this.consume("ASSIGN_SYMBOL");
+    if (equals.isFailure()) return equals;
 
-    const value = parseExpression();
-    if (value.isErr()) return value;
+    const value = this.parseExpression();
+    if (value.isFailure()) return value;
 
-    const semicolon = consume("SEMICOLON_SYMBOL");
-    if (semicolon.isErr()) return semicolon;
+    const semicolon = this.consume("SEMICOLON_SYMBOL");
+    if (semicolon.isFailure()) return semicolon;
 
-    const nameToken = name.unwrap();
-    return ok({
+    const nameToken = name.unwrapOrThrow();
+    return Result.success({
       type: "VARIABLE_DECLARATION",
       name: nameToken.value,
       namePosition: nameToken.position,
       nameLength: nameToken.value.length,
       ...(annotation ? { annotation } : {}),
-      value: value.unwrap(),
+      value: value.unwrapOrThrow(),
     });
   }
 
-  function parseBlockStatement(): Result<Node, ParserError> {
-    const body = parseBlockBody();
-    if (body.isErr()) return body;
+  private parseBlockStatement(): Result<BlockStatementNode, ParserError> {
+    const body = this.parseBlockBody();
+    if (body.isFailure()) return body;
 
-    return ok({ type: "BLOCK_STATEMENT", body: body.unwrap() });
+    return Result.success({ type: "BLOCK_STATEMENT", body: body.unwrapOrThrow() });
   }
 
-  function parseIfStatement(): Result<Node, ParserError> {
-    const keyword = consume("IF_KEYWORD");
-    if (keyword.isErr()) return keyword;
+  private parseIfStatement(): Result<IfStatementNode, ParserError> {
+    const keyword = this.consume("IF_KEYWORD");
+    if (keyword.isFailure()) return keyword;
 
-    const condition = parseExpression();
-    if (condition.isErr()) return condition;
+    const condition = this.parseExpression();
+    if (condition.isFailure()) return condition;
 
-    const thenBody = parseBlockBody();
-    if (thenBody.isErr()) return thenBody;
+    const thenBody = this.parseBlockBody();
+    if (thenBody.isFailure()) return thenBody;
 
-    return ok({
+    return Result.success({
       type: "IF_STATEMENT",
-      condition: condition.unwrap(),
-      thenBody: thenBody.unwrap(),
+      condition: condition.unwrapOrThrow(),
+      thenBody: thenBody.unwrapOrThrow(),
     });
   }
 
-  function parseBlockBody(): Result<Node[], ParserError> {
-    const leftBrace = consume("LBRACE_SYMBOL");
-    if (leftBrace.isErr()) return leftBrace;
+  private parseBlockBody(): Result<Node[], ParserError> {
+    const leftBrace = this.consume("LBRACE_SYMBOL");
+    if (leftBrace.isFailure()) return leftBrace;
 
     const body: Node[] = [];
-    while (!check("RBRACE_SYMBOL")) {
-      if (isAtEnd()) return err({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: eofPosition() });
+    while (!this.check("RBRACE_SYMBOL")) {
+      if (this.isAtEnd()) {
+        return Result.failure({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: this.eofPosition() });
+      }
 
-      const statement = parseStatement();
-      if (statement.isErr()) return statement;
+      const statement = this.parseStatement();
+      if (statement.isFailure()) return statement;
 
-      body.push(statement.unwrap());
+      body.push(statement.unwrapOrThrow());
     }
 
-    const rightBrace = consume("RBRACE_SYMBOL");
-    if (rightBrace.isErr()) return rightBrace;
+    const rightBrace = this.consume("RBRACE_SYMBOL");
+    if (rightBrace.isFailure()) return rightBrace;
 
-    return ok(body);
+    return Result.success(body);
   }
 
-  function parseExpression(minPrecedence = 0): Result<Node, ParserError> {
-    let expression = parseUnary();
-    if (expression.isErr()) return expression;
+  private parseExpression(minPrecedence = 0): Result<Node, ParserError> {
+    let expression = this.parseUnary();
+    if (expression.isFailure()) return expression;
 
     while (true) {
-      const operator = current();
-      if (!operator || !BINARY_OPERATORS.has(operator.type)) break;
+      const operator = this.current();
+      if (operator.isNone()) break;
 
-      const precedence = PRECEDENCE.get(operator.type) ?? 0;
+      const operatorToken = this.unwrapOption(operator, "Cannot parse an empty operator.");
+      if (!BINARY_OPERATORS.has(operatorToken.type)) break;
+
+      const precedence = PRECEDENCE.get(operatorToken.type) ?? 0;
       if (precedence < minPrecedence) break;
 
-      advance();
-      const right = parseExpression(operator.type === "POW_SYMBOL" ? precedence : precedence + 1);
-      if (right.isErr()) return right;
+      this.advance();
+      const right = this.parseExpression(operatorToken.type === "POW_SYMBOL" ? precedence : precedence + 1);
+      if (right.isFailure()) return right;
 
-      expression = ok({
+      const binaryExpression: BinaryExpressionNode = {
         type: "BINARY_EXPRESSION",
-        left: expression.unwrap(),
-        operator: operator.value,
-        right: right.unwrap(),
-      });
+        left: expression.unwrapOrThrow(),
+        operator: operatorToken.value,
+        right: right.unwrapOrThrow(),
+      };
+      expression = Result.success(binaryExpression);
     }
 
     return expression;
   }
 
-  function parseUnary(): Result<Node, ParserError> {
-    if (match("NOT_SYMBOL")) {
-      const operator = previous();
-      const value = parseUnary();
-      if (value.isErr()) return value;
+  private parseUnary(): Result<Node, ParserError> {
+    if (this.match("NOT_SYMBOL")) {
+      const operator = this.previous();
+      const value = this.parseUnary();
+      if (value.isFailure()) return value;
 
-      return ok({
+      const unaryExpression: UnaryExpressionNode = {
         type: "UNARY_EXPRESSION",
         operator: operator.value,
-        value: value.unwrap(),
+        value: value.unwrapOrThrow(),
         position: operator.position,
         length: operator.value.length,
-      });
+      };
+      return Result.success(unaryExpression);
     }
 
-    return parsePrimary();
+    return this.parsePrimary();
   }
 
-  function parsePrimary(): Result<Node, ParserError> {
-    if (match("NUMBER_LITERAL")) {
-      const token = previous();
-      return ok({
+  private parsePrimary(): Result<Node, ParserError> {
+    if (this.match("NUMBER_LITERAL")) {
+      const token = this.previous();
+      const numberLiteral: NumberLiteralNode = {
         type: "NUMBER_LITERAL",
         value: Number(token.value),
         position: token.position,
         length: token.value.length,
-      });
+      };
+      return Result.success(numberLiteral);
     }
 
-    if (match("BOOLEAN_LITERAL")) {
-      const token = previous();
-      return ok({
+    if (this.match("BOOLEAN_LITERAL")) {
+      const token = this.previous();
+      const booleanLiteral: BooleanLiteralNode = {
         type: "BOOLEAN_LITERAL",
         value: token.value === "true",
         position: token.position,
         length: token.value.length,
-      });
+      };
+      return Result.success(booleanLiteral);
     }
 
-    if (match("STRING_LITERAL")) {
-      const token = previous();
-      return ok({
+    if (this.match("STRING_LITERAL")) {
+      const token = this.previous();
+      const stringLiteral: StringLiteralNode = {
         type: "STRING_LITERAL",
         value: JSON.parse(token.value) as string,
         position: token.position,
         length: token.value.length,
-      });
+      };
+      return Result.success(stringLiteral);
     }
 
-    if (match("IDENTIFIER")) {
-      const identifier = previous();
-      return ok({
+    if (this.match("IDENTIFIER")) {
+      const token = this.previous();
+      const identifier: IdentifierNode = {
         type: "IDENTIFIER",
-        name: identifier.value,
-        position: identifier.position,
-        length: identifier.value.length,
-      });
+        name: token.value,
+        position: token.position,
+        length: token.value.length,
+      };
+      return Result.success(identifier);
     }
 
-    if (match("LPAREN_SYMBOL")) {
-      const expression = parseExpression();
-      if (expression.isErr()) return expression;
+    if (this.match("LPAREN_SYMBOL")) {
+      const expression = this.parseExpression();
+      if (expression.isFailure()) return expression;
 
-      const rightParen = consume("RPAREN_SYMBOL");
-      if (rightParen.isErr()) return rightParen;
+      const rightParen = this.consume("RPAREN_SYMBOL");
+      if (rightParen.isFailure()) return rightParen;
 
       return expression;
     }
 
-    const token = current();
-    if (!token) return err({ type: "UNEXPECTED_EOF", expected: "expression", position: eofPosition() });
+    const token = this.current();
+    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected: "expression", position: this.eofPosition() });
 
-    return err({
+    const current = this.unwrapOption(token, "Cannot parse an empty expression.");
+    return Result.failure({
       type: "UNEXPECTED_TOKEN",
       expected: "expression",
-      got: token.type,
-      position: token.position,
-      length: token.value.length,
+      got: current.type,
+      position: current.position,
+      length: current.value.length,
     });
   }
 
-  return parseProgram();
+  private unwrapOption<T>(option: Option<T>, message: string): T {
+    if (option.isSome()) return option.value;
+
+    throw new Error(message);
+  }
 }

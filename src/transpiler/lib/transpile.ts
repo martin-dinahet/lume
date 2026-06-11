@@ -1,102 +1,153 @@
-import { err, ok, type Result } from "@punpun-dev/ts-result";
-import type { Node } from "../../ast";
+import { Result } from "@punpun-dev/ts-result";
+import type {
+  BinaryExpressionNode,
+  BlockStatementNode,
+  BooleanLiteralNode,
+  IdentifierNode,
+  IfStatementNode,
+  Node,
+  NumberLiteralNode,
+  ProgramNode,
+  StringLiteralNode,
+  UnaryExpressionNode,
+  VariableDeclarationNode,
+} from "../../ast";
 import type { TranspilerError } from "../types/transpiler-error";
 
-export function transpile(ast: Node): Result<string, TranspilerError> {
-  function transpileNode(node: Node, depth = 0): Result<string, TranspilerError> {
+export class Transpiler {
+  private constructor() {}
+
+  static transpile(ast: Node): Result<string, TranspilerError> {
+    return new Transpiler().transpileNode(ast);
+  }
+
+  private transpileNode(node: Node, depth = 0): Result<string, TranspilerError> {
     switch (node.type) {
-      case "PROGRAM": {
-        const body: string[] = [];
-        for (const statement of node.body) {
-          const generated = transpileNode(statement, depth);
-          if (generated.isErr()) return generated;
-
-          body.push(generated.unwrap());
-        }
-
-        return ok(body.join("\n"));
-      }
-
-      case "VARIABLE_DECLARATION": {
-        const value = transpileExpression(node.value);
-        if (value.isErr()) return err(value.error);
-
-        return ok(`${indent(depth)}let ${node.name} = ${value.unwrap()};`);
-      }
+      case "PROGRAM":
+        return this.transpileProgram(node, depth);
 
       case "BLOCK_STATEMENT":
-        return transpileBlock(node.body, depth);
+        return this.transpileBlockStatement(node, depth);
 
-      case "IF_STATEMENT": {
-        const condition = transpileExpression(node.condition);
-        if (condition.isErr()) return err(condition.error);
+      case "IF_STATEMENT":
+        return this.transpileIfStatement(node, depth);
 
-        const body = transpileBlock(node.thenBody, depth);
-        if (body.isErr()) return body;
-
-        const lines = body.unwrap().split("\n");
-        lines[0] = `${indent(depth)}if (${condition.unwrap()}) {`;
-        return ok(lines.join("\n"));
-      }
+      case "VARIABLE_DECLARATION":
+        return this.transpileVariableDeclaration(node, depth);
 
       default:
-        return err({ type: "UNSUPPORTED_NODE", nodeType: node.type });
+        return Result.failure({ type: "UNSUPPORTED_NODE", nodeType: node.type });
     }
   }
 
-  function transpileExpression(node: Node): Result<string, TranspilerError> {
+  private transpileExpression(node: Node): Result<string, TranspilerError> {
     switch (node.type) {
-      case "BINARY_EXPRESSION": {
-        const left = transpileExpression(node.left);
-        if (left.isErr()) return left;
+      case "BINARY_EXPRESSION":
+        return this.transpileBinaryExpression(node);
 
-        const right = transpileExpression(node.right);
-        if (right.isErr()) return right;
-
-        return ok(`(${left.unwrap()} ${node.operator} ${right.unwrap()})`);
-      }
-
-      case "UNARY_EXPRESSION": {
-        const value = transpileExpression(node.value);
-        if (value.isErr()) return value;
-
-        return ok(`(${node.operator}${value.unwrap()})`);
-      }
+      case "UNARY_EXPRESSION":
+        return this.transpileUnaryExpression(node);
 
       case "IDENTIFIER":
-        return ok(node.name);
+        return this.transpileIdentifier(node);
 
       case "NUMBER_LITERAL":
-        return ok(String(node.value));
+        return this.transpileNumberLiteral(node);
 
       case "STRING_LITERAL":
-        return ok(JSON.stringify(node.value));
+        return this.transpileStringLiteral(node);
 
       case "BOOLEAN_LITERAL":
-        return ok(String(node.value));
+        return this.transpileBooleanLiteral(node);
 
       default:
-        return err({ type: "UNSUPPORTED_NODE", nodeType: node.type });
+        return Result.failure({ type: "UNSUPPORTED_NODE", nodeType: node.type });
     }
   }
 
-  return transpileNode(ast);
+  private transpileProgram(node: ProgramNode, depth: number): Result<string, TranspilerError> {
+    const body: string[] = [];
+    for (const statement of node.body) {
+      const generated = this.transpileNode(statement, depth);
+      if (generated.isFailure()) return generated;
 
-  function transpileBlock(body: Node[], depth: number): Result<string, TranspilerError> {
-    const lines = [`${indent(depth)}{`];
+      body.push(generated.unwrapOrThrow());
+    }
+
+    return Result.success(body.join("\n"));
+  }
+
+  private transpileVariableDeclaration(node: VariableDeclarationNode, depth: number): Result<string, TranspilerError> {
+    const value = this.transpileExpression(node.value);
+    if (value.isFailure()) return value;
+
+    return Result.success(`${this.indent(depth)}let ${node.name} = ${value.unwrapOrThrow()};`);
+  }
+
+  private transpileBlockStatement(node: BlockStatementNode, depth: number): Result<string, TranspilerError> {
+    return this.transpileBlock(node.body, depth);
+  }
+
+  private transpileIfStatement(node: IfStatementNode, depth: number): Result<string, TranspilerError> {
+    const condition = this.transpileExpression(node.condition);
+    if (condition.isFailure()) return condition;
+
+    const body = this.transpileBlock(node.thenBody, depth);
+    if (body.isFailure()) return body;
+
+    const lines = body.unwrapOrThrow().split("\n");
+    lines[0] = `${this.indent(depth)}if (${condition.unwrapOrThrow()}) {`;
+    return Result.success(lines.join("\n"));
+  }
+
+  private transpileBinaryExpression(node: BinaryExpressionNode): Result<string, TranspilerError> {
+    const left = this.transpileExpression(node.left);
+    if (left.isFailure()) return left;
+
+    const right = this.transpileExpression(node.right);
+    if (right.isFailure()) return right;
+
+    return Result.success(`(${left.unwrapOrThrow()} ${node.operator} ${right.unwrapOrThrow()})`);
+  }
+
+  private transpileUnaryExpression(node: UnaryExpressionNode): Result<string, TranspilerError> {
+    const value = this.transpileExpression(node.value);
+    if (value.isFailure()) return value;
+
+    return Result.success(`(${node.operator}${value.unwrapOrThrow()})`);
+  }
+
+  private transpileIdentifier(node: IdentifierNode): Result<string, TranspilerError> {
+    return Result.success(node.name);
+  }
+
+  private transpileNumberLiteral(node: NumberLiteralNode): Result<string, TranspilerError> {
+    return Result.success(String(node.value));
+  }
+
+  private transpileStringLiteral(node: StringLiteralNode): Result<string, TranspilerError> {
+    return Result.success(JSON.stringify(node.value));
+  }
+
+  private transpileBooleanLiteral(node: BooleanLiteralNode): Result<string, TranspilerError> {
+    return Result.success(String(node.value));
+  }
+
+  private transpileBlock(body: Node[], depth: number): Result<string, TranspilerError> {
+    const lines = [`${this.indent(depth)}{`];
 
     for (const statement of body) {
-      const generated = transpileNode(statement, depth + 1);
-      if (generated.isErr()) return generated;
+      const generated = this.transpileNode(statement, depth + 1);
+      if (generated.isFailure()) return generated;
 
-      lines.push(generated.unwrap());
+      lines.push(generated.unwrapOrThrow());
     }
 
-    lines.push(`${indent(depth)}}`);
-    return ok(lines.join("\n"));
+    lines.push(`${this.indent(depth)}}`);
+    return Result.success(lines.join("\n"));
   }
 
-  function indent(depth: number): string {
+  private indent(depth: number): string {
     return "  ".repeat(depth);
   }
 }

@@ -1,98 +1,119 @@
 import type { CompileError } from "../../compiler";
 import type { Diagnostic } from "../types/diagnostic";
+import type { DiagnosticRenderOptions } from "../types/diagnostic-render-options";
+import { DiagnosticRenderer } from "./render";
 
-export function diagnosticFromCompileError(error: CompileError): Diagnostic {
-  switch (error.stage) {
-    case "cli":
-      return {
-        severity: "error",
-        message: "missing input file",
-      };
+export class DiagnosticFormatter {
+  private constructor(private readonly error: CompileError) {}
 
-    case "file":
-      return {
-        severity: "error",
-        message: `could not read ${error.error.path}: ${error.error.message}`,
-      };
+  static formatCompileError(error: CompileError, options: DiagnosticRenderOptions = {}): string {
+    return DiagnosticFormatter.formatDiagnostic(DiagnosticFormatter.fromCompileError(error), options);
+  }
 
-    case "tokenizer":
-      return {
-        severity: "error",
-        message: `unexpected character ${JSON.stringify(error.error.input[error.error.position] ?? "")}`,
-        primary: { position: error.error.position, length: 1 },
-      };
+  static fromCompileError(error: CompileError): Diagnostic {
+    return new DiagnosticFormatter(error).fromCompileError();
+  }
 
-    case "parser":
-      if (error.error.type === "UNEXPECTED_EOF") {
+  static formatDiagnostic(diagnostic: Diagnostic, options: DiagnosticRenderOptions = {}): string {
+    return DiagnosticRenderer.formatDiagnostic(diagnostic, options);
+  }
+
+  private fromCompileError(): Diagnostic {
+    const error = this.error;
+
+    switch (error.stage) {
+      case "cli":
         return {
           severity: "error",
-          message: `expected ${readableToken(error.error.expected)}, found end of file`,
-          primary: { position: error.error.position, length: 1 },
-          help: helpForUnexpectedEof(error.error.expected),
+          message: "missing input file",
         };
-      }
 
-      return {
-        severity: "error",
-        message: `unexpected ${readableToken(error.error.got)}, expected ${readableToken(error.error.expected)}`,
-        primary: { position: error.error.position, length: error.error.length },
-      };
+      case "file":
+        return {
+          severity: "error",
+          message: `could not read ${error.error.path}: ${error.error.message}`,
+        };
 
-    case "typechecker":
-      switch (error.error.type) {
-        case "DUPLICATE_LOCAL":
+      case "tokenizer":
+        return {
+          severity: "error",
+          message: `unexpected character ${JSON.stringify(error.error.input[error.error.position] ?? "")}`,
+          primary: { position: error.error.position, length: 1 },
+        };
+
+      case "parser":
+        if (error.error.type === "UNEXPECTED_EOF") {
           return {
             severity: "error",
-            message: `the name \`${error.error.name}\` is already defined`,
-            primary: { position: error.error.position, length: error.error.length },
-            notes: [
-              {
-                position: error.error.previousPosition,
-                length: error.error.previousLength,
-                label: `\`${error.error.name}\` was first defined here`,
-              },
-            ],
+            message: `expected ${readableToken(error.error.expected)}, found end of file`,
+            primary: { position: error.error.position, length: 1 },
+            help: helpForUnexpectedEof(error.error.expected),
           };
+        }
 
-        case "UNKNOWN_IDENTIFIER":
-          return {
-            severity: "error",
-            message: `cannot find \`${error.error.name}\` in this scope`,
-            primary: { position: error.error.position, length: error.error.length },
-          };
+        return {
+          severity: "error",
+          message: `unexpected ${readableToken(error.error.got)}, expected ${readableToken(error.error.expected)}`,
+          primary: { position: error.error.position, length: error.error.length },
+        };
 
-        case "UNKNOWN_TYPE":
-          return {
-            severity: "error",
-            message: `unknown type \`${error.error.name}\``,
-            primary: { position: error.error.position, length: error.error.length },
-            help: ["supported types: `Number`, `String`, `Boolean`"],
-          };
+      case "typechecker":
+        switch (error.error.type) {
+          case "DUPLICATE_LOCAL":
+            return {
+              severity: "error",
+              message: `the name \`${error.error.name}\` is already defined`,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.previousPosition,
+                  length: error.error.previousLength,
+                  label: `\`${error.error.name}\` was first defined here`,
+                },
+              ],
+            };
 
-        case "TYPE_MISMATCH":
-          return {
-            severity: "error",
-            message: `expected \`${error.error.expected}\`, got \`${error.error.got}\``,
-            primary: { position: error.error.position, length: error.error.length },
-          };
+          case "UNKNOWN_IDENTIFIER":
+            return {
+              severity: "error",
+              message: `cannot find \`${error.error.name}\` in this scope`,
+              primary: { position: error.error.position, length: error.error.length },
+            };
 
-        case "EXPECTED_PROGRAM":
-          return {
-            severity: "error",
-            message: `expected a program, got ${error.error.got}`,
-          };
-      }
-      return {
-        severity: "error",
-        message: "typecheck failed",
-      };
+          case "UNKNOWN_TYPE":
+            return {
+              severity: "error",
+              message: `unknown type \`${error.error.name}\``,
+              primary: { position: error.error.position, length: error.error.length },
+              help: ["supported types: `Number`, `String`, `Boolean`"],
+            };
 
-    case "transpiler":
-      return {
-        severity: "error",
-        message: `cannot transpile unsupported node ${error.error.nodeType}`,
-      };
+          case "TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `expected \`${error.error.expected}\`, got \`${error.error.got}\``,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "EXPECTED_PROGRAM":
+            return {
+              severity: "error",
+              message: `expected a program, got ${error.error.got}`,
+            };
+        }
+        return {
+          severity: "error",
+          message: "typecheck failed",
+        };
+
+      case "transpiler":
+        return {
+          severity: "error",
+          message: `cannot transpile unsupported node ${error.error.nodeType}`,
+        };
+    }
   }
+
 }
 
 function helpForUnexpectedEof(expected: string): string[] {

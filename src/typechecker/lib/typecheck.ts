@@ -1,5 +1,19 @@
-import { err, ok, type Result } from "@punpun-dev/ts-result";
-import type { Node, TypeAnnotation } from "../../ast";
+import { Option } from "@punpun-dev/ts-option";
+import { Result } from "@punpun-dev/ts-result";
+import type {
+  BinaryExpressionNode,
+  BlockStatementNode,
+  BooleanLiteralNode,
+  IdentifierNode,
+  IfStatementNode,
+  Node,
+  NumberLiteralNode,
+  ProgramNode,
+  StringLiteralNode,
+  TypeAnnotation,
+  UnaryExpressionNode,
+  VariableDeclarationNode,
+} from "../../ast";
 import { BOOLEAN_TYPE, LUME_TYPES, NUMBER_TYPE, STRING_TYPE } from "../constants/lume-types";
 import type { LumeType } from "../types/lume-type";
 import type { LocalBinding } from "../types/local-binding";
@@ -7,51 +21,61 @@ import type { TypecheckerError } from "../types/typechecker-error";
 
 type Scope = {
   bindings: Map<string, LocalBinding>;
-  parent?: Scope;
+  parent: Option<Scope>;
 };
 
-export function typecheck(ast: Node): Result<Node, TypecheckerError> {
-  if (ast.type !== "PROGRAM") return err({ type: "EXPECTED_PROGRAM", got: ast.type });
+export class Typechecker {
+  private constructor(private readonly ast: Node) {}
 
-  function checkStatement(node: Node, scope: Scope): Result<void, TypecheckerError> {
+  static typecheck(ast: Node): Result<Node, TypecheckerError> {
+    return new Typechecker(ast).typecheck();
+  }
+
+  private typecheck(): Result<Node, TypecheckerError> {
+    if (this.ast.type !== "PROGRAM") return Result.failure({ type: "EXPECTED_PROGRAM", got: this.ast.type });
+
+    const checked = this.checkStatements(this.ast.body, this.createRootScope());
+    if (checked.isFailure()) return checked;
+
+    return Result.success(this.ast);
+  }
+
+  private checkStatement(node: Node, scope: Scope): Result<void, TypecheckerError> {
     switch (node.type) {
       case "VARIABLE_DECLARATION":
-        return checkVariableDeclaration(node, scope);
+        return this.checkVariableDeclaration(node, scope);
 
       case "BLOCK_STATEMENT":
-        return checkStatements(node.body, createChildScope(scope));
+        return this.checkStatements(node.body, this.createChildScope(scope));
 
       case "IF_STATEMENT": {
-        const conditionType = checkExpression(node.condition, scope);
-        if (conditionType.isErr()) return conditionType;
+        const conditionType = this.checkExpression(node.condition, scope);
+        if (conditionType.isFailure()) return conditionType;
 
-        const assignable = assertAssignable(BOOLEAN_TYPE, conditionType.unwrap(), spanForNode(node.condition));
-        if (assignable.isErr()) return assignable;
+        const assignable = this.assertAssignable(BOOLEAN_TYPE, conditionType.unwrapOrThrow(), this.spanForNode(node.condition));
+        if (assignable.isFailure()) return assignable;
 
-        return checkStatements(node.thenBody, createChildScope(scope));
+        return this.checkStatements(node.thenBody, this.createChildScope(scope));
       }
 
       default:
-        return err({ type: "EXPECTED_PROGRAM", got: node.type });
+        return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
     }
   }
 
-  function checkStatements(nodes: Node[], scope: Scope): Result<void, TypecheckerError> {
+  private checkStatements(nodes: Node[], scope: Scope): Result<void, TypecheckerError> {
     for (const node of nodes) {
-      const checked = checkStatement(node, scope);
-      if (checked.isErr()) return err(checked.error);
+      const checked = this.checkStatement(node, scope);
+      if (checked.isFailure()) return checked;
     }
 
-    return ok(undefined);
+    return Result.success(undefined);
   }
 
-  function checkVariableDeclaration(
-    node: Extract<Node, { type: "VARIABLE_DECLARATION" }>,
-    scope: Scope,
-  ): Result<void, TypecheckerError> {
+  private checkVariableDeclaration(node: VariableDeclarationNode, scope: Scope): Result<void, TypecheckerError> {
     const existing = scope.bindings.get(node.name);
     if (existing) {
-      return err({
+      return Result.failure({
         type: "DUPLICATE_LOCAL",
         name: node.name,
         position: node.namePosition,
@@ -61,121 +85,122 @@ export function typecheck(ast: Node): Result<Node, TypecheckerError> {
       });
     }
 
-    const valueType = checkExpression(node.value, scope);
-    if (valueType.isErr()) return valueType;
-    const inferredType = valueType.unwrap();
+    const valueType = this.checkExpression(node.value, scope);
+    if (valueType.isFailure()) return valueType;
 
     let declaredType: LumeType | undefined;
     if (node.annotation) {
-      const resolvedType = resolveTypeAnnotation(node.annotation);
-      if (resolvedType.isErr()) return resolvedType;
-      declaredType = resolvedType.unwrap();
+      const resolvedType = this.resolveTypeAnnotation(node.annotation);
+      if (resolvedType.isFailure()) return resolvedType;
+      declaredType = resolvedType.unwrapOrThrow();
 
-      const assignable = assertAssignable(declaredType, inferredType, {
+      const assignable = this.assertAssignable(declaredType, valueType.unwrapOrThrow(), {
         position: node.annotation.position,
         length: node.annotation.length,
       });
-      if (assignable.isErr()) return assignable;
+      if (assignable.isFailure()) return assignable;
     }
 
     scope.bindings.set(node.name, {
-      type: declaredType ?? inferredType,
+      type: declaredType ?? valueType.unwrapOrThrow(),
       position: node.namePosition,
       length: node.nameLength,
       ...(node.annotation ? { annotation: node.annotation } : {}),
     });
-    return ok(undefined);
+
+    return Result.success(undefined);
   }
 
-  function checkExpression(node: Node, scope: Scope): Result<LumeType, TypecheckerError> {
+  private checkExpression(node: Node, scope: Scope): Result<LumeType, TypecheckerError> {
     switch (node.type) {
       case "NUMBER_LITERAL":
-        return ok(NUMBER_TYPE);
+        return Result.success(NUMBER_TYPE);
 
       case "STRING_LITERAL":
-        return ok(STRING_TYPE);
+        return Result.success(STRING_TYPE);
 
       case "BOOLEAN_LITERAL":
-        return ok(BOOLEAN_TYPE);
+        return Result.success(BOOLEAN_TYPE);
 
       case "IDENTIFIER": {
-        const local = lookupBinding(scope, node.name);
-        return local
-          ? ok(local.type)
-          : err({ type: "UNKNOWN_IDENTIFIER", name: node.name, position: node.position, length: node.length });
+        const local = this.lookupBinding(scope, node.name);
+        return local.isSome()
+          ? Result.success(local.value.type)
+          : Result.failure({ type: "UNKNOWN_IDENTIFIER", name: node.name, position: node.position, length: node.length });
       }
 
       case "UNARY_EXPRESSION": {
-        const valueType = checkExpression(node.value, scope);
-        if (valueType.isErr()) return valueType;
+        const valueType = this.checkExpression(node.value, scope);
+        if (valueType.isFailure()) return valueType;
 
-        const assignable = assertAssignable(BOOLEAN_TYPE, valueType.unwrap(), spanForNode(node.value));
-        if (assignable.isErr()) return assignable;
+        const assignable = this.assertAssignable(BOOLEAN_TYPE, valueType.unwrapOrThrow(), this.spanForNode(node.value));
+        if (assignable.isFailure()) return assignable;
 
-        return ok(BOOLEAN_TYPE);
+        return Result.success(BOOLEAN_TYPE);
       }
 
       case "BINARY_EXPRESSION": {
-        const leftType = checkExpression(node.left, scope);
-        if (leftType.isErr()) return leftType;
-        const checkedLeftType = leftType.unwrap();
+        const leftType = this.checkExpression(node.left, scope);
+        if (leftType.isFailure()) return leftType;
 
-        const rightType = checkExpression(node.right, scope);
-        if (rightType.isErr()) return rightType;
-        const checkedRightType = rightType.unwrap();
+        const rightType = this.checkExpression(node.right, scope);
+        if (rightType.isFailure()) return rightType;
 
-        if (isNumericOperator(node.operator)) {
-          const leftAssignable = assertAssignable(NUMBER_TYPE, checkedLeftType, spanForNode(node.left));
-          if (leftAssignable.isErr()) return leftAssignable;
+        if (this.isNumericOperator(node.operator)) {
+          const leftAssignable = this.assertAssignable(NUMBER_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+          if (leftAssignable.isFailure()) return leftAssignable;
 
-          const rightAssignable = assertAssignable(NUMBER_TYPE, checkedRightType, spanForNode(node.right));
-          if (rightAssignable.isErr()) return rightAssignable;
+          const rightAssignable = this.assertAssignable(NUMBER_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+          if (rightAssignable.isFailure()) return rightAssignable;
 
-          return ok(NUMBER_TYPE);
+          return Result.success(NUMBER_TYPE);
         }
 
-        if (isLogicalOperator(node.operator)) {
-          const leftAssignable = assertAssignable(BOOLEAN_TYPE, checkedLeftType, spanForNode(node.left));
-          if (leftAssignable.isErr()) return leftAssignable;
+        if (this.isLogicalOperator(node.operator)) {
+          const leftAssignable = this.assertAssignable(BOOLEAN_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+          if (leftAssignable.isFailure()) return leftAssignable;
 
-          const rightAssignable = assertAssignable(BOOLEAN_TYPE, checkedRightType, spanForNode(node.right));
-          if (rightAssignable.isErr()) return rightAssignable;
+          const rightAssignable = this.assertAssignable(BOOLEAN_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+          if (rightAssignable.isFailure()) return rightAssignable;
 
-          return ok(BOOLEAN_TYPE);
+          return Result.success(BOOLEAN_TYPE);
         }
 
-        if (isComparisonOperator(node.operator)) {
-          const sameType = assertAssignable(checkedLeftType, checkedRightType, spanForNode(node.right));
-          if (sameType.isErr()) return sameType;
+        if (this.isComparisonOperator(node.operator)) {
+          const sameType = this.assertAssignable(leftType.unwrapOrThrow(), rightType.unwrapOrThrow(), this.spanForNode(node.right));
+          if (sameType.isFailure()) return sameType;
 
-          return ok(BOOLEAN_TYPE);
+          return Result.success(BOOLEAN_TYPE);
         }
 
-        return err({ type: "EXPECTED_PROGRAM", got: node.type });
+        return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
       }
 
       default:
-        return err({ type: "EXPECTED_PROGRAM", got: node.type });
+        return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
     }
   }
 
-  function createRootScope(): Scope {
-    return { bindings: new Map() };
+  private createRootScope(): Scope {
+    return { bindings: new Map(), parent: Option.none() };
   }
 
-  function createChildScope(parent: Scope): Scope {
-    return { bindings: new Map(), parent };
+  private createChildScope(parent: Scope): Scope {
+    return { bindings: new Map(), parent: Option.some(parent) };
   }
 
-  function lookupBinding(scope: Scope, name: string): LocalBinding | undefined {
-    return scope.bindings.get(name) ?? (scope.parent ? lookupBinding(scope.parent, name) : undefined);
+  private lookupBinding(scope: Scope, name: string): Option<LocalBinding> {
+    const binding = Option.fromNullable(scope.bindings.get(name));
+    if (binding.isSome()) return binding;
+
+    return scope.parent.flatMapValue((parent) => this.lookupBinding(parent, name));
   }
 
-  function resolveTypeAnnotation(annotation: TypeAnnotation): Result<LumeType, TypecheckerError> {
-    const type = LUME_TYPES.get(annotation.name);
-    if (type) return ok(type);
+  private resolveTypeAnnotation(annotation: TypeAnnotation): Result<LumeType, TypecheckerError> {
+    const type = Option.fromNullable(LUME_TYPES.get(annotation.name));
+    if (type.isSome()) return Result.success(type.value);
 
-    return err({
+    return Result.failure({
       type: "UNKNOWN_TYPE",
       name: annotation.name,
       position: annotation.position,
@@ -183,74 +208,103 @@ export function typecheck(ast: Node): Result<Node, TypecheckerError> {
     });
   }
 
-  function assertAssignable(
+  private assertAssignable(
     expected: LumeType,
     actual: LumeType,
     span: { position: number; length: number },
   ): Result<void, TypecheckerError> {
-    if (isSameType(expected, actual)) return ok(undefined);
+    if (this.isSameType(expected, actual)) return Result.success(undefined);
 
-    return err({
+    return Result.failure({
       type: "TYPE_MISMATCH",
-      expected: formatType(expected),
-      got: formatType(actual),
+      expected: this.formatType(expected),
+      got: this.formatType(actual),
       position: span.position,
       length: span.length,
     });
   }
 
-  function isSameType(left: LumeType, right: LumeType): boolean {
+  private isSameType(left: LumeType, right: LumeType): boolean {
     return left.kind === right.kind && left.name === right.name;
   }
 
-  function formatType(type: LumeType): string {
+  private formatType(type: LumeType): string {
     return type.name;
   }
 
-  function isNumericOperator(operator: string): boolean {
+  private isNumericOperator(operator: string): boolean {
     return ["+", "-", "*", "/", "%", "**"].includes(operator);
   }
 
-  function isComparisonOperator(operator: string): boolean {
+  private isComparisonOperator(operator: string): boolean {
     return ["==", "!=", "<", "<=", ">", ">="].includes(operator);
   }
 
-  function isLogicalOperator(operator: string): boolean {
+  private isLogicalOperator(operator: string): boolean {
     return ["&&", "||"].includes(operator);
   }
 
-  function spanForNode(node: Node): { position: number; length: number } {
+  private spanForNode(node: Node): { position: number; length: number } {
     switch (node.type) {
       case "IDENTIFIER":
       case "NUMBER_LITERAL":
       case "STRING_LITERAL":
       case "BOOLEAN_LITERAL":
-        return { position: node.position, length: node.length };
+        return this.spanForLiteralNode(node);
 
-      case "UNARY_EXPRESSION": {
-        const value = spanForNode(node.value);
-        return { position: node.position, length: value.position + value.length - node.position };
-      }
+      case "UNARY_EXPRESSION":
+        return this.spanForUnaryExpression(node);
 
-      case "BINARY_EXPRESSION": {
-        const left = spanForNode(node.left);
-        const right = spanForNode(node.right);
-        return { position: left.position, length: right.position + right.length - left.position };
-      }
+      case "BINARY_EXPRESSION":
+        return this.spanForBinaryExpression(node);
 
       case "VARIABLE_DECLARATION":
-        return { position: node.namePosition, length: node.nameLength };
+        return this.spanForVariableDeclaration(node);
 
       case "BLOCK_STATEMENT":
-        return { position: 0, length: 1 };
+        return this.spanForBlockStatement(node);
 
       case "IF_STATEMENT":
-        return spanForNode(node.condition);
+        return this.spanForIfStatement(node);
 
       case "PROGRAM":
-        return { position: 0, length: 1 };
+        return this.spanForProgram(node);
     }
   }
 
-  return checkStatements(ast.body, createRootScope()).map(() => ast);
+  private spanForLiteralNode(node: IdentifierNode | NumberLiteralNode | StringLiteralNode | BooleanLiteralNode): {
+    position: number;
+    length: number;
+  } {
+    return { position: node.position, length: node.length };
+  }
+
+  private spanForUnaryExpression(node: UnaryExpressionNode): { position: number; length: number } {
+    const value = this.spanForNode(node.value);
+    return { position: node.position, length: value.position + value.length - node.position };
+  }
+
+  private spanForBinaryExpression(node: BinaryExpressionNode): { position: number; length: number } {
+    const left = this.spanForNode(node.left);
+    const right = this.spanForNode(node.right);
+    return { position: left.position, length: right.position + right.length - left.position };
+  }
+
+  private spanForVariableDeclaration(node: VariableDeclarationNode): { position: number; length: number } {
+    return { position: node.namePosition, length: node.nameLength };
+  }
+
+  private spanForBlockStatement(node: BlockStatementNode): { position: number; length: number } {
+    node.body;
+    return { position: 0, length: 1 };
+  }
+
+  private spanForIfStatement(node: IfStatementNode): { position: number; length: number } {
+    return this.spanForNode(node.condition);
+  }
+
+  private spanForProgram(node: ProgramNode): { position: number; length: number } {
+    node.body;
+    return { position: 0, length: 1 };
+  }
 }

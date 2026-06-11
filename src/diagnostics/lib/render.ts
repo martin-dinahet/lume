@@ -1,57 +1,68 @@
 import type { Diagnostic, DiagnosticSpan } from "../types/diagnostic";
 import type { DiagnosticRenderOptions } from "../types/diagnostic-render-options";
 
-export function formatDiagnostic(diagnostic: Diagnostic, options: DiagnosticRenderOptions = {}): string {
-  const lines = [`${diagnostic.severity}: ${diagnostic.message}`];
+export class DiagnosticRenderer {
+  private constructor(
+    private readonly diagnostic: Diagnostic,
+    private readonly options: DiagnosticRenderOptions,
+  ) {}
 
-  if (options.source !== undefined && diagnostic.primary) {
-    lines.push(formatSourceSnippet(options.source, diagnostic.primary, options.path));
-
-    for (const note of diagnostic.notes ?? []) {
-      lines.push(formatSourceSnippet(options.source, note, options.path));
-    }
+  static formatDiagnostic(diagnostic: Diagnostic, options: DiagnosticRenderOptions = {}): string {
+    return new DiagnosticRenderer(diagnostic, options).formatDiagnostic();
   }
 
-  for (const help of diagnostic.help ?? []) {
-    lines.push(`help: ${help}`);
-  }
+  private formatDiagnostic(): string {
+    const lines = [`${this.diagnostic.severity}: ${this.diagnostic.message}`];
 
-  return lines.join("\n");
-}
+    if (this.options.source !== undefined && this.diagnostic.primary) {
+      lines.push(this.formatSourceSnippet(this.options.source, this.diagnostic.primary, this.options.path));
 
-function formatSourceSnippet(source: string, span: DiagnosticSpan, path = "<source>"): string {
-  const location = locationForPosition(source, span.position);
-  const lineNumberText = String(location.line);
-  const gutter = " ".repeat(lineNumberText.length);
-  const underlineStart = Math.max(0, Math.min(location.column - 1, location.text.length));
-  const underlineLength = Math.max(1, span.length);
-  const underline = `${" ".repeat(underlineStart)}${"^".repeat(underlineLength)}${span.label ? ` ${span.label}` : ""}`;
-
-  return [
-    ` --> ${path}:${location.line}:${location.column}`,
-    `${gutter} |`,
-    `${lineNumberText} | ${location.text}`,
-    `${gutter} | ${underline}`,
-  ].join("\n");
-}
-
-function locationForPosition(source: string, position: number): { line: number; column: number; text: string } {
-  const safePosition = Math.max(0, Math.min(position, source.length));
-  const lines = source.split("\n");
-  let offset = 0;
-
-  for (const [index, text] of lines.entries()) {
-    const lineLengthWithNewline = text.length + 1;
-    if (safePosition < offset + lineLengthWithNewline || index === lines.length - 1) {
-      return {
-        line: index + 1,
-        column: Math.max(1, safePosition - offset + 1),
-        text,
-      };
+      for (const note of this.diagnostic.notes ?? []) {
+        lines.push(this.formatSourceSnippet(this.options.source, note, this.options.path));
+      }
     }
 
-    offset += lineLengthWithNewline;
+    for (const help of this.diagnostic.help ?? []) {
+      lines.push(`help: ${help}`);
+    }
+
+    return lines.join("\n");
   }
 
-  return { line: 1, column: 1, text: "" };
+  private formatSourceSnippet(source: string, span: DiagnosticSpan, path = "<source>"): string {
+    const location = this.locationForPosition(source, span.position);
+    const lineNumberText = String(location.line);
+    const gutter = " ".repeat(lineNumberText.length);
+    const underlineStart = Math.max(0, Math.min(location.column - 1, location.text.length));
+    const underlineLength = Math.max(1, span.length);
+    const underline = `${" ".repeat(underlineStart)}${"^".repeat(underlineLength)}${span.label ? ` ${span.label}` : ""}`;
+
+    return [
+      ` --> ${path}:${location.line}:${location.column}`,
+      `${gutter} |`,
+      `${lineNumberText} | ${location.text}`,
+      `${gutter} | ${underline}`,
+    ].join("\n");
+  }
+
+  private locationForPosition(source: string, position: number): { line: number; column: number; text: string } {
+    const safePosition = Math.max(0, Math.min(position, source.length));
+    const lines = source.split("\n");
+    let offset = 0;
+
+    for (const [index, text] of lines.entries()) {
+      const lineLengthWithNewline = text.length + 1;
+      if (safePosition < offset + lineLengthWithNewline || index === lines.length - 1) {
+        return {
+          line: index + 1,
+          column: Math.max(1, safePosition - offset + 1),
+          text,
+        };
+      }
+
+      offset += lineLengthWithNewline;
+    }
+
+    return { line: 1, column: 1, text: "" };
+  }
 }

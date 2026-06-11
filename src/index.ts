@@ -1,6 +1,6 @@
-import { err, ok, Result, type Result as ResultType } from "@punpun-dev/ts-result";
-import { type CompileError, compileToJavascript } from "./compiler";
-import { formatCompileError } from "./diagnostics";
+import { Result } from "@punpun-dev/ts-result";
+import { Compiler, type CompileError } from "./compiler";
+import { DiagnosticFormatter } from "./diagnostics";
 
 type RuntimeError = {
   error: CompileError;
@@ -8,10 +8,10 @@ type RuntimeError = {
   path?: string;
 };
 
-async function readSource(path: string): Promise<ResultType<string, RuntimeError>> {
+async function readSource(path: string): Promise<Result<string, RuntimeError>> {
   const source = await Result.handle(() => Bun.file(path).text());
 
-  return source.mapErr(
+  return source.mapError(
     (error): RuntimeError => ({
       error: {
         stage: "file",
@@ -25,34 +25,31 @@ async function readSource(path: string): Promise<ResultType<string, RuntimeError
   );
 }
 
-async function run(): Promise<ResultType<void, RuntimeError>> {
+async function run(): Promise<Result<void, RuntimeError>> {
   const inputFile = Bun.argv[2];
-  if (!inputFile) return err({ error: { stage: "cli", error: { type: "MISSING_INPUT_FILE" } } });
+  if (!inputFile) return Result.failure({ error: { stage: "cli", error: { type: "MISSING_INPUT_FILE" } } });
 
   const source = await readSource(inputFile);
-  if (source.isErr()) return err(source.error);
-  if (source.isOk()) {
-    const javascript = compileToJavascript(source.value);
-    if (javascript.isErr()) return err({ error: javascript.error, source: source.value, path: inputFile });
+  if (source.isFailure()) return Result.failure(source.error);
 
-    console.log(javascript.unwrap());
-    return ok(undefined);
-  }
+  const sourceText = source.unwrapOrThrow();
+  const javascript = Compiler.compileToJavascript(sourceText);
+  if (javascript.isFailure()) return Result.failure({ error: javascript.error, source: sourceText, path: inputFile });
 
-  return ok(undefined);
+  console.log(javascript.unwrapOrThrow());
+  return Result.success(undefined);
 }
 
 function formatError(error: RuntimeError): string {
-  return formatCompileError(error.error, { source: error.source, path: error.path });
+  return DiagnosticFormatter.formatCompileError(error.error, { source: error.source, path: error.path });
 }
 
 const result = await run();
 
 result.match({
-  ok: () => ok(undefined),
-  err: (error) => {
+  success: () => undefined,
+  failure: (error) => {
     console.error(formatError(error));
     process.exitCode = 1;
-    return ok(undefined);
   },
 });
