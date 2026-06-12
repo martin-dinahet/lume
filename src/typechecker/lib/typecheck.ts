@@ -4,17 +4,22 @@ import type {
   BinaryExpressionNode,
   BlockStatementNode,
   BooleanLiteralNode,
+  CallExpressionNode,
+  FunctionDeclarationNode,
   IdentifierNode,
   IfStatementNode,
+  MemberAccessExpressionNode,
   Node,
   NumberLiteralNode,
   ProgramNode,
+  ScopedAccessExpressionNode,
   StringLiteralNode,
+  StructLiteralExpressionNode,
   TypeAnnotation,
   UnaryExpressionNode,
   VariableDeclarationNode,
 } from "../../ast";
-import { BOOLEAN_TYPE, LUME_TYPES, NUMBER_TYPE, STRING_TYPE } from "../constants/lume-types";
+import { BOOLEAN_TYPE, LUME_TYPES, NUMBER_TYPE, STRING_TYPE, VOID_TYPE } from "../constants/lume-types";
 import type { LumeType } from "../types/lume-type";
 import type { LocalBinding } from "../types/local-binding";
 import type { TypecheckerError } from "../types/typechecker-error";
@@ -24,8 +29,38 @@ type Scope = {
   parent: Option<Scope>;
 };
 
+type FunctionSymbol = {
+  name: string;
+  displayName: string;
+  emittedName: string;
+  params: LumeType[];
+  returnType: LumeType;
+  position: number;
+  length: number;
+  kind: "plain" | "scoped" | "method";
+};
+
+type FunctionContext = {
+  returnType: LumeType;
+};
+
+type FieldSymbol = {
+  type: LumeType;
+  position: number;
+  length: number;
+};
+
 export class Typechecker {
-  private constructor(private readonly ast: Node) {}
+  private readonly types = new Map<string, { type: LumeType; position: number; length: number; builtin: boolean }>();
+  private readonly fieldsByType = new Map<string, Map<string, FieldSymbol>>();
+  private readonly functions = new Map<string, FunctionSymbol>();
+  private readonly methods = new Map<string, Map<string, FunctionSymbol>>();
+
+  private constructor(private readonly ast: Node) {
+    for (const [name, type] of LUME_TYPES) {
+      this.types.set(name, { type, position: 0, length: name.length, builtin: true });
+    }
+  }
 
   static typecheck(ast: Node): Result<Node, TypecheckerError> {
     return new Typechecker(ast).typecheck();
@@ -34,19 +69,190 @@ export class Typechecker {
   private typecheck(): Result<Node, TypecheckerError> {
     if (this.ast.type !== "PROGRAM") return Result.failure({ type: "EXPECTED_PROGRAM", got: this.ast.type });
 
-    const checked = this.checkStatements(this.ast.body, this.createRootScope());
+    const types = this.registerTypeDeclarations(this.ast);
+    if (types.isFailure()) return types;
+
+    const fields = this.resolveTypeFields(this.ast);
+    if (fields.isFailure()) return fields;
+
+    const functions = this.registerFunctionDeclarations(this.ast);
+    if (functions.isFailure()) return functions;
+
+    const checked = this.checkStatements(this.ast.body, this.createRootScope(), undefined);
     if (checked.isFailure()) return checked;
 
     return Result.success(this.ast);
   }
 
-  private checkStatement(node: Node, scope: Scope): Result<void, TypecheckerError> {
+  private registerTypeDeclarations(program: ProgramNode): Result<void, TypecheckerError> {
+    for (const node of program.body) {
+      if (node.type !== "TYPE_DECLARATION") continue;
+
+      const existing = this.types.get(node.name);
+      if (existing) {
+        return Result.failure({
+          type: "DUPLICATE_TYPE",
+          name: node.name,
+          position: node.namePosition,
+          length: node.nameLength,
+          previousPosition: existing.position,
+          previousLength: existing.length,
+        });
+      }
+
+      this.types.set(node.name, {
+        type: { kind: "struct", name: node.name },
+        position: node.namePosition,
+        length: node.nameLength,
+        builtin: false,
+      });
+    }
+
+    return Result.success(undefined);
+  }
+
+  private resolveTypeFields(program: ProgramNode): Result<void, TypecheckerError> {
+    for (const node of program.body) {
+      if (node.type !== "TYPE_DECLARATION") continue;
+
+      const fields = new Map<string, FieldSymbol>();
+      for (const field of node.fields) {
+        const existing = fields.get(field.name);
+        if (existing) {
+          return Result.failure({
+            type: "DUPLICATE_FIELD",
+            name: field.name,
+            position: field.namePosition,
+            length: field.nameLength,
+            previousPosition: existing.position,
+            previousLength: existing.length,
+          });
+        }
+
+        const fieldType = this.resolveTypeAnnotation(field.annotation);
+        if (fieldType.isFailure()) return fieldType;
+
+        fields.set(field.name, {
+          type: fieldType.unwrapOrThrow(),
+          position: field.namePosition,
+          length: field.nameLength,
+        });
+      }
+      this.fieldsByType.set(node.name, fields);
+    }
+
+    return Result.success(undefined);
+  }
+
+  private registerFunctionDeclarations(program: ProgramNode): Result<void, TypecheckerError> {
+    for (const node of program.body) {
+      if (node.type !== "FUNCTION_DECLARATION") continue;
+
+      const symbol = this.buildFunctionSymbol(node);
+      if (symbol.isFailure()) return symbol;
+      const functionSymbol = symbol.unwrapOrThrow();
+
+      if (functionSymbol.kind === "method" && node.namespace) {
+        const methods = this.methods.get(node.namespace.name) ?? new Map<string, FunctionSymbol>();
+        const existing = methods.get(node.name);
+        if (existing) return this.duplicateFunction(node, functionSymbol.displayName, existing);
+
+        methods.set(node.name, functionSymbol);
+        this.methods.set(node.namespace.name, methods);
+        continue;
+      }
+
+      const key = this.keyForFunctionDeclaration(node);
+      const existing = this.functions.get(key);
+      if (existing) return this.duplicateFunction(node, functionSymbol.displayName, existing);
+
+      this.functions.set(key, functionSymbol);
+    }
+
+    return Result.success(undefined);
+  }
+
+  private duplicateFunction(
+    node: FunctionDeclarationNode,
+    name: string,
+    existing: FunctionSymbol,
+  ): Result<void, TypecheckerError> {
+    return Result.failure({
+      type: "DUPLICATE_FUNCTION",
+      name,
+      position: node.namePosition,
+      length: node.nameLength,
+      previousPosition: existing.position,
+      previousLength: existing.length,
+    });
+  }
+
+  private buildFunctionSymbol(node: FunctionDeclarationNode): Result<FunctionSymbol, TypecheckerError> {
+    const returnType = this.resolveTypeAnnotation(node.returnType);
+    if (returnType.isFailure()) return returnType;
+
+    const params: LumeType[] = [];
+    let kind: FunctionSymbol["kind"] = node.namespace ? "scoped" : "plain";
+
+    for (let index = 0; index < node.parameters.length; index += 1) {
+      const parameter = node.parameters[index];
+      if (!parameter) continue;
+
+      if (index === 0 && node.namespace && parameter.name === "self" && !parameter.annotation) {
+        const receiver = this.types.get(node.namespace.name);
+        if (!receiver || receiver.builtin) {
+          return Result.failure({
+            type: "UNKNOWN_TYPE",
+            name: node.namespace.name,
+            position: node.namespace.position,
+            length: node.namespace.length,
+          });
+        }
+        params.push(receiver.type);
+        kind = "method";
+        continue;
+      }
+
+      if (!parameter.annotation) {
+        return Result.failure({
+          type: "UNKNOWN_TYPE",
+          name: parameter.name,
+          position: parameter.namePosition,
+          length: parameter.nameLength,
+        });
+      }
+
+      const parameterType = this.resolveTypeAnnotation(parameter.annotation);
+      if (parameterType.isFailure()) return parameterType;
+      params.push(parameterType.unwrapOrThrow());
+    }
+
+    const namespaceName = node.namespace?.name;
+    return Result.success({
+      name: node.name,
+      displayName: namespaceName ? `${namespaceName}::${node.name}` : node.name,
+      emittedName: namespaceName ? `${namespaceName}$${node.name}` : node.name,
+      params,
+      returnType: returnType.unwrapOrThrow(),
+      position: node.namePosition,
+      length: node.nameLength,
+      kind,
+    });
+  }
+
+  private checkStatement(node: Node, scope: Scope, context: FunctionContext | undefined): Result<void, TypecheckerError> {
     switch (node.type) {
+      case "TYPE_DECLARATION":
+        return Result.success(undefined);
+
+      case "FUNCTION_DECLARATION":
+        return this.checkFunctionDeclaration(node);
+
       case "VARIABLE_DECLARATION":
         return this.checkVariableDeclaration(node, scope);
 
       case "BLOCK_STATEMENT":
-        return this.checkStatements(node.body, this.createChildScope(scope));
+        return this.checkStatements(node.body, this.createChildScope(scope), context);
 
       case "IF_STATEMENT": {
         const conditionType = this.checkExpression(node.condition, scope);
@@ -55,7 +261,16 @@ export class Typechecker {
         const assignable = this.assertAssignable(BOOLEAN_TYPE, conditionType.unwrapOrThrow(), this.spanForNode(node.condition));
         if (assignable.isFailure()) return assignable;
 
-        return this.checkStatements(node.thenBody, this.createChildScope(scope));
+        return this.checkStatements(node.thenBody, this.createChildScope(scope), context);
+      }
+
+      case "RETURN_STATEMENT":
+        return this.checkReturnStatement(node, scope, context);
+
+      case "EXPRESSION_STATEMENT": {
+        const expression = this.checkExpression(node.value, scope);
+        if (expression.isFailure()) return expression;
+        return Result.success(undefined);
       }
 
       default:
@@ -63,13 +278,88 @@ export class Typechecker {
     }
   }
 
-  private checkStatements(nodes: Node[], scope: Scope): Result<void, TypecheckerError> {
+  private checkStatements(
+    nodes: Node[],
+    scope: Scope,
+    context: FunctionContext | undefined,
+  ): Result<void, TypecheckerError> {
     for (const node of nodes) {
-      const checked = this.checkStatement(node, scope);
+      const checked = this.checkStatement(node, scope, context);
       if (checked.isFailure()) return checked;
     }
 
     return Result.success(undefined);
+  }
+
+  private checkFunctionDeclaration(node: FunctionDeclarationNode): Result<void, TypecheckerError> {
+    const symbol = this.lookupFunctionDeclaration(node);
+    if (!symbol) return Result.failure({ type: "UNKNOWN_FUNCTION", name: node.name, position: node.namePosition, length: node.nameLength });
+
+    const scope = this.createRootScope();
+    for (let index = 0; index < node.parameters.length; index += 1) {
+      const parameter = node.parameters[index];
+      const parameterType = symbol.params[index];
+      if (!parameter || !parameterType) continue;
+
+      const existing = scope.bindings.get(parameter.name);
+      if (existing) {
+        return Result.failure({
+          type: "DUPLICATE_LOCAL",
+          name: parameter.name,
+          position: parameter.namePosition,
+          length: parameter.nameLength,
+          previousPosition: existing.position,
+          previousLength: existing.length,
+        });
+      }
+
+      scope.bindings.set(parameter.name, {
+        type: parameterType,
+        position: parameter.namePosition,
+        length: parameter.nameLength,
+        ...(parameter.annotation ? { annotation: parameter.annotation } : {}),
+      });
+    }
+
+    return this.checkStatements(node.body, scope, { returnType: symbol.returnType });
+  }
+
+  private lookupFunctionDeclaration(node: FunctionDeclarationNode): FunctionSymbol | undefined {
+    if (node.namespace && node.parameters[0]?.name === "self" && !node.parameters[0]?.annotation) {
+      return this.methods.get(node.namespace.name)?.get(node.name);
+    }
+    return this.functions.get(this.keyForFunctionDeclaration(node));
+  }
+
+  private keyForFunctionDeclaration(node: FunctionDeclarationNode): string {
+    return node.namespace ? `${node.namespace.name}::${node.name}` : node.name;
+  }
+
+  private checkReturnStatement(
+    node: Extract<Node, { type: "RETURN_STATEMENT" }>,
+    scope: Scope,
+    context: FunctionContext | undefined,
+  ): Result<void, TypecheckerError> {
+    if (!context) return Result.failure({ type: "RETURN_OUTSIDE_FUNCTION", position: node.position, length: node.length });
+
+    if (!node.value) {
+      if (this.isSameType(context.returnType, VOID_TYPE)) return Result.success(undefined);
+      return Result.failure({
+        type: "MISSING_RETURN_VALUE",
+        expected: this.formatType(context.returnType),
+        position: node.position,
+        length: node.length,
+      });
+    }
+
+    if (this.isSameType(context.returnType, VOID_TYPE)) {
+      return Result.failure({ type: "UNEXPECTED_RETURN_VALUE", position: node.position, length: node.length });
+    }
+
+    const valueType = this.checkExpression(node.value, scope);
+    if (valueType.isFailure()) return valueType;
+
+    return this.assertAssignable(context.returnType, valueType.unwrapOrThrow(), this.spanForNode(node.value));
   }
 
   private checkVariableDeclaration(node: VariableDeclarationNode, scope: Scope): Result<void, TypecheckerError> {
@@ -139,46 +429,232 @@ export class Typechecker {
         return Result.success(BOOLEAN_TYPE);
       }
 
-      case "BINARY_EXPRESSION": {
-        const leftType = this.checkExpression(node.left, scope);
-        if (leftType.isFailure()) return leftType;
+      case "BINARY_EXPRESSION":
+        return this.checkBinaryExpression(node, scope);
 
-        const rightType = this.checkExpression(node.right, scope);
-        if (rightType.isFailure()) return rightType;
+      case "CALL_EXPRESSION":
+        return this.checkCallExpression(node, scope);
 
-        if (this.isNumericOperator(node.operator)) {
-          const leftAssignable = this.assertAssignable(NUMBER_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
-          if (leftAssignable.isFailure()) return leftAssignable;
+      case "MEMBER_ACCESS_EXPRESSION":
+        return this.checkMemberAccessExpression(node, scope);
 
-          const rightAssignable = this.assertAssignable(NUMBER_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
-          if (rightAssignable.isFailure()) return rightAssignable;
+      case "STRUCT_LITERAL_EXPRESSION":
+        return this.checkStructLiteralExpression(node, scope);
 
-          return Result.success(NUMBER_TYPE);
-        }
-
-        if (this.isLogicalOperator(node.operator)) {
-          const leftAssignable = this.assertAssignable(BOOLEAN_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
-          if (leftAssignable.isFailure()) return leftAssignable;
-
-          const rightAssignable = this.assertAssignable(BOOLEAN_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
-          if (rightAssignable.isFailure()) return rightAssignable;
-
-          return Result.success(BOOLEAN_TYPE);
-        }
-
-        if (this.isComparisonOperator(node.operator)) {
-          const sameType = this.assertAssignable(leftType.unwrapOrThrow(), rightType.unwrapOrThrow(), this.spanForNode(node.right));
-          if (sameType.isFailure()) return sameType;
-
-          return Result.success(BOOLEAN_TYPE);
-        }
-
-        return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
-      }
+      case "SCOPED_ACCESS_EXPRESSION":
+        return Result.failure({ type: "INVALID_CALL_TARGET", ...this.spanForNode(node) });
 
       default:
         return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
     }
+  }
+
+  private checkBinaryExpression(node: BinaryExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const leftType = this.checkExpression(node.left, scope);
+    if (leftType.isFailure()) return leftType;
+
+    const rightType = this.checkExpression(node.right, scope);
+    if (rightType.isFailure()) return rightType;
+
+    if (this.isNumericOperator(node.operator)) {
+      const leftAssignable = this.assertAssignable(NUMBER_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+      if (leftAssignable.isFailure()) return leftAssignable;
+
+      const rightAssignable = this.assertAssignable(NUMBER_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      if (rightAssignable.isFailure()) return rightAssignable;
+
+      return Result.success(NUMBER_TYPE);
+    }
+
+    if (this.isLogicalOperator(node.operator)) {
+      const leftAssignable = this.assertAssignable(BOOLEAN_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+      if (leftAssignable.isFailure()) return leftAssignable;
+
+      const rightAssignable = this.assertAssignable(BOOLEAN_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      if (rightAssignable.isFailure()) return rightAssignable;
+
+      return Result.success(BOOLEAN_TYPE);
+    }
+
+    if (this.isComparisonOperator(node.operator)) {
+      const sameType = this.assertAssignable(leftType.unwrapOrThrow(), rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      if (sameType.isFailure()) return sameType;
+
+      return Result.success(BOOLEAN_TYPE);
+    }
+
+    return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
+  }
+
+  private checkCallExpression(node: CallExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const target = this.resolveCallable(node.callee, scope);
+    if (target.isFailure()) return target;
+    const resolved = target.unwrapOrThrow();
+
+    let args = node.args;
+    if (resolved.symbol.kind === "method") {
+      args = [resolved.receiver, ...node.args].filter((arg): arg is Node => arg !== undefined);
+    }
+
+    if (args.length !== resolved.symbol.params.length) {
+      return Result.failure({
+        type: "WRONG_ARGUMENT_COUNT",
+        name: resolved.symbol.displayName,
+        expected: resolved.symbol.params.length,
+        got: args.length,
+        position: node.position,
+        length: node.length,
+      });
+    }
+
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index];
+      const expected = resolved.symbol.params[index];
+      if (!arg || !expected) continue;
+
+      const actual = this.checkExpression(arg, scope);
+      if (actual.isFailure()) return actual;
+      const assignable = this.assertAssignable(expected, actual.unwrapOrThrow(), this.spanForNode(arg));
+      if (assignable.isFailure()) return assignable;
+    }
+
+    if (resolved.symbol.kind === "method") {
+      node.resolution = { type: "METHOD", emittedName: resolved.symbol.emittedName };
+    } else if (resolved.symbol.kind === "scoped") {
+      node.resolution = { type: "SCOPED", emittedName: resolved.symbol.emittedName };
+    } else {
+      node.resolution = { type: "PLAIN", emittedName: resolved.symbol.emittedName };
+    }
+
+    return Result.success(resolved.symbol.returnType);
+  }
+
+  private resolveCallable(
+    callee: Node,
+    scope: Scope,
+  ): Result<{ symbol: FunctionSymbol; receiver?: Node }, TypecheckerError> {
+    if (callee.type === "IDENTIFIER") {
+      const symbol = this.functions.get(callee.name);
+      if (symbol) return Result.success({ symbol });
+      return Result.failure({ type: "UNKNOWN_FUNCTION", name: callee.name, position: callee.position, length: callee.length });
+    }
+
+    if (callee.type === "SCOPED_ACCESS_EXPRESSION") {
+      const key = this.scopedAccessKey(callee);
+      if (!key) return Result.failure({ type: "INVALID_CALL_TARGET", ...this.spanForNode(callee) });
+
+      const symbol = this.functions.get(key.name);
+      if (symbol) return Result.success({ symbol });
+
+      return Result.failure({
+        type: "UNKNOWN_FUNCTION",
+        name: key.name,
+        position: callee.memberPosition,
+        length: callee.memberLength,
+      });
+    }
+
+    if (callee.type === "MEMBER_ACCESS_EXPRESSION") {
+      const receiverType = this.checkExpression(callee.object, scope);
+      if (receiverType.isFailure()) return receiverType;
+
+      const typeName = receiverType.unwrapOrThrow().name;
+      const method = this.methods.get(typeName)?.get(callee.member);
+      if (method) return Result.success({ symbol: method, receiver: callee.object });
+
+      return Result.failure({ type: "UNKNOWN_FUNCTION", name: `${typeName}.${callee.member}`, position: callee.memberPosition, length: callee.memberLength });
+    }
+
+    return Result.failure({ type: "INVALID_CALL_TARGET", ...this.spanForNode(callee) });
+  }
+
+  private scopedAccessKey(node: ScopedAccessExpressionNode): { name: string } | undefined {
+    if (node.object.type !== "IDENTIFIER") return undefined;
+    return { name: `${node.object.name}::${node.member}` };
+  }
+
+  private checkMemberAccessExpression(node: MemberAccessExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const receiverType = this.checkExpression(node.object, scope);
+    if (receiverType.isFailure()) return receiverType;
+
+    const receiver = receiverType.unwrapOrThrow();
+    const fields = this.fieldsByType.get(receiver.name);
+    if (!fields) {
+      return Result.failure({
+        type: "INVALID_RECEIVER",
+        receiver: this.formatType(receiver),
+        position: node.memberPosition,
+        length: node.memberLength,
+      });
+    }
+
+    const field = fields.get(node.member);
+    if (!field) {
+      return Result.failure({
+        type: "UNKNOWN_FIELD",
+        field: node.member,
+        receiver: receiver.name,
+        position: node.memberPosition,
+        length: node.memberLength,
+      });
+    }
+
+    return Result.success(field.type);
+  }
+
+  private checkStructLiteralExpression(node: StructLiteralExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const type = this.types.get(node.typeName);
+    if (!type || type.builtin) {
+      return Result.failure({
+        type: "UNKNOWN_TYPE",
+        name: node.typeName,
+        position: node.typeNamePosition,
+        length: node.typeNameLength,
+      });
+    }
+
+    const declaredFields = this.fieldsByType.get(node.typeName) ?? new Map<string, FieldSymbol>();
+    const seen = new Set<string>();
+    for (const field of node.fields) {
+      if (seen.has(field.name)) {
+        return Result.failure({
+          type: "DUPLICATE_STRUCT_FIELD",
+          name: field.name,
+          position: field.namePosition,
+          length: field.nameLength,
+        });
+      }
+      seen.add(field.name);
+
+      const declaredField = declaredFields.get(field.name);
+      if (!declaredField) {
+        return Result.failure({
+          type: "UNKNOWN_FIELD",
+          field: field.name,
+          receiver: node.typeName,
+          position: field.namePosition,
+          length: field.nameLength,
+        });
+      }
+
+      const valueType = this.checkExpression(field.value, scope);
+      if (valueType.isFailure()) return valueType;
+      const assignable = this.assertAssignable(declaredField.type, valueType.unwrapOrThrow(), this.spanForNode(field.value));
+      if (assignable.isFailure()) return assignable;
+    }
+
+    for (const fieldName of declaredFields.keys()) {
+      if (seen.has(fieldName)) continue;
+      return Result.failure({
+        type: "MISSING_STRUCT_FIELD",
+        name: fieldName,
+        structName: node.typeName,
+        position: node.typeNamePosition,
+        length: node.typeNameLength,
+      });
+    }
+
+    return Result.success(type.type);
   }
 
   private createRootScope(): Scope {
@@ -197,8 +673,8 @@ export class Typechecker {
   }
 
   private resolveTypeAnnotation(annotation: TypeAnnotation): Result<LumeType, TypecheckerError> {
-    const type = Option.fromNullable(LUME_TYPES.get(annotation.name));
-    if (type.isSome()) return Result.success(type.value);
+    const type = this.types.get(annotation.name);
+    if (type) return Result.success(type.type);
 
     return Result.failure({
       type: "UNKNOWN_TYPE",
@@ -258,8 +734,41 @@ export class Typechecker {
       case "BINARY_EXPRESSION":
         return this.spanForBinaryExpression(node);
 
+      case "CALL_EXPRESSION":
+        return { position: node.position, length: node.length };
+
+      case "SCOPED_ACCESS_EXPRESSION":
+      case "MEMBER_ACCESS_EXPRESSION": {
+        const object = this.spanForNode(node.object);
+        return { position: object.position, length: node.memberPosition + node.memberLength - object.position };
+      }
+
+      case "STRUCT_LITERAL_EXPRESSION":
+        return { position: node.typeNamePosition, length: node.typeNameLength };
+
       case "VARIABLE_DECLARATION":
         return this.spanForVariableDeclaration(node);
+
+      case "TYPE_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "TYPE_FIELD":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "FUNCTION_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "FUNCTION_PARAMETER":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "RETURN_STATEMENT":
+        return { position: node.position, length: node.length };
+
+      case "EXPRESSION_STATEMENT":
+        return this.spanForNode(node.value);
+
+      case "STRUCT_LITERAL_FIELD":
+        return { position: node.namePosition, length: node.nameLength };
 
       case "BLOCK_STATEMENT":
         return this.spanForBlockStatement(node);

@@ -73,6 +73,48 @@ export class DiagnosticFormatter {
               ],
             };
 
+          case "DUPLICATE_TYPE":
+            return {
+              severity: "error",
+              message: `the type \`${error.error.name}\` is already defined`,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.previousPosition,
+                  length: error.error.previousLength,
+                  label: `\`${error.error.name}\` was first defined here`,
+                },
+              ],
+            };
+
+          case "DUPLICATE_FIELD":
+            return {
+              severity: "error",
+              message: `the field \`${error.error.name}\` is already defined`,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.previousPosition,
+                  length: error.error.previousLength,
+                  label: `\`${error.error.name}\` was first defined here`,
+                },
+              ],
+            };
+
+          case "DUPLICATE_FUNCTION":
+            return {
+              severity: "error",
+              message: `the function \`${error.error.name}\` is already defined`,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.previousPosition,
+                  length: error.error.previousLength,
+                  label: `\`${error.error.name}\` was first defined here`,
+                },
+              ],
+            };
+
           case "UNKNOWN_IDENTIFIER":
             return {
               severity: "error",
@@ -85,7 +127,77 @@ export class DiagnosticFormatter {
               severity: "error",
               message: `unknown type \`${error.error.name}\``,
               primary: { position: error.error.position, length: error.error.length },
-              help: ["supported types: `Number`, `String`, `Boolean`"],
+              help: ["supported built-in types: `Number`, `String`, `Boolean`, `Void`"],
+            };
+
+          case "UNKNOWN_FIELD":
+            return {
+              severity: "error",
+              message: `unknown field \`${error.error.field}\` on \`${error.error.receiver}\``,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "UNKNOWN_FUNCTION":
+            return {
+              severity: "error",
+              message: `unknown function \`${error.error.name}\``,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "INVALID_CALL_TARGET":
+            return {
+              severity: "error",
+              message: "this expression is not callable",
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "WRONG_ARGUMENT_COUNT":
+            return {
+              severity: "error",
+              message: `\`${error.error.name}\` expects ${error.error.expected} argument(s), got ${error.error.got}`,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "INVALID_RECEIVER":
+            return {
+              severity: "error",
+              message: `\`${error.error.receiver}\` does not have fields`,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "RETURN_OUTSIDE_FUNCTION":
+            return {
+              severity: "error",
+              message: "`return` can only be used inside a function",
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "MISSING_RETURN_VALUE":
+            return {
+              severity: "error",
+              message: `expected a return value of type \`${error.error.expected}\``,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "UNEXPECTED_RETURN_VALUE":
+            return {
+              severity: "error",
+              message: "`Void` functions cannot return a value",
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "MISSING_STRUCT_FIELD":
+            return {
+              severity: "error",
+              message: `missing field \`${error.error.name}\` for \`${error.error.structName}\``,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "DUPLICATE_STRUCT_FIELD":
+            return {
+              severity: "error",
+              message: `the field \`${error.error.name}\` is already set`,
+              primary: { position: error.error.position, length: error.error.length },
             };
 
           case "TYPE_MISMATCH":
@@ -121,9 +233,11 @@ function helpForUnexpectedEof(expected: string): string[] {
     case "SEMICOLON_SYMBOL":
       return ["terminate the assignment with `;`"];
     case "expression":
-      return ["add a number, string, boolean, identifier, or parenthesized expression here"];
+      return ["add a number, string, boolean, identifier, call, struct literal, or parenthesized expression here"];
     case "RPAREN_SYMBOL":
       return ["close the parenthesized expression with `)`"];
+    case "RBRACE_SYMBOL":
+      return ["close the block or type body with `}`"];
     default:
       return [];
   }
@@ -134,6 +248,9 @@ function readableToken(value: string): string {
     ["ASSIGN_SYMBOL", "`=`"],
     ["LET_KEYWORD", "`let`"],
     ["IF_KEYWORD", "`if`"],
+    ["TYPE_KEYWORD", "`type`"],
+    ["FN_KEYWORD", "`fn`"],
+    ["RETURN_KEYWORD", "`return`"],
     ["IDENTIFIER", "identifier"],
     ["NUMBER_LITERAL", "number"],
     ["STRING_LITERAL", "string"],
@@ -153,6 +270,10 @@ function readableToken(value: string): string {
     ["DIV_SYMBOL", "`/`"],
     ["MOD_SYMBOL", "`%`"],
     ["POW_SYMBOL", "`**`"],
+    ["SCOPE_SYMBOL", "`::`"],
+    ["DOT_SYMBOL", "`.`"],
+    ["COMMA_SYMBOL", "`,`"],
+    ["ARROW_SYMBOL", "`->`"],
     ["COLON_SYMBOL", "`:`"],
     ["LPAREN_SYMBOL", "`(`"],
     ["RPAREN_SYMBOL", "`)`"],
