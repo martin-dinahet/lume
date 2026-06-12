@@ -39,6 +39,7 @@ export class DiagnosticFormatter {
           severity: "error",
           message: `unexpected character ${JSON.stringify(error.error.input[error.error.position] ?? "")}`,
           primary: { position: error.error.position, length: 1 },
+          help: ["no token starts with this character"],
         };
 
       case "parser":
@@ -55,6 +56,7 @@ export class DiagnosticFormatter {
           severity: "error",
           message: `unexpected ${readableToken(error.error.got)}, expected ${readableToken(error.error.expected)}`,
           primary: { position: error.error.position, length: error.error.length },
+          help: helpForUnexpectedEof(error.error.expected),
         };
 
       case "typechecker":
@@ -140,7 +142,7 @@ export class DiagnosticFormatter {
           case "UNKNOWN_FUNCTION":
             return {
               severity: "error",
-              message: `unknown function \`${error.error.name}\``,
+              message: unknownFunctionMessage(error.error),
               primary: { position: error.error.position, length: error.error.length },
             };
 
@@ -149,6 +151,7 @@ export class DiagnosticFormatter {
               severity: "error",
               message: "this expression is not callable",
               primary: { position: error.error.position, length: error.error.length },
+              help: ["call a function name, a scoped function like `Type::name`, or a method like `value.name`"],
             };
 
           case "WRONG_ARGUMENT_COUNT":
@@ -156,13 +159,21 @@ export class DiagnosticFormatter {
               severity: "error",
               message: `\`${error.error.name}\` expects ${error.error.expected} argument(s), got ${error.error.got}`,
               primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.declarationPosition,
+                  length: error.error.declarationLength,
+                  label: `\`${error.error.name}\` is declared with ${error.error.expected} parameter(s) here`,
+                },
+              ],
             };
 
           case "INVALID_RECEIVER":
             return {
               severity: "error",
-              message: `\`${error.error.receiver}\` does not have fields`,
+              message: `cannot access a field on \`${error.error.receiver}\``,
               primary: { position: error.error.position, length: error.error.length },
+              help: ["member access with `.` requires a user-defined type with declared fields"],
             };
 
           case "RETURN_OUTSIDE_FUNCTION":
@@ -175,15 +186,31 @@ export class DiagnosticFormatter {
           case "MISSING_RETURN_VALUE":
             return {
               severity: "error",
-              message: `expected a return value of type \`${error.error.expected}\``,
+              message: `\`${error.error.functionName}\` must return \`${error.error.expected}\``,
               primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.declarationPosition,
+                  length: error.error.declarationLength,
+                  label: `\`${error.error.functionName}\` declares return type \`${error.error.expected}\` here`,
+                },
+              ],
+              help: ["return a value or change the function return type to `Void`"],
             };
 
           case "UNEXPECTED_RETURN_VALUE":
             return {
               severity: "error",
-              message: "`Void` functions cannot return a value",
+              message: `\`${error.error.functionName}\` returns \`${error.error.expected}\`, so it cannot return a value`,
               primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.declarationPosition,
+                  length: error.error.declarationLength,
+                  label: `\`${error.error.functionName}\` declares return type \`${error.error.expected}\` here`,
+                },
+              ],
+              help: ["use `return;` or change the function return type"],
             };
 
           case "MISSING_STRUCT_FIELD":
@@ -191,12 +218,90 @@ export class DiagnosticFormatter {
               severity: "error",
               message: `missing field \`${error.error.name}\` for \`${error.error.structName}\``,
               primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.declarationPosition,
+                  length: error.error.declarationLength,
+                  label: `\`${error.error.name}\` is required by \`${error.error.structName}\` here`,
+                },
+              ],
             };
 
           case "DUPLICATE_STRUCT_FIELD":
             return {
               severity: "error",
               message: `the field \`${error.error.name}\` is already set`,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "RETURN_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `\`${error.error.functionName}\` returns \`${error.error.expected}\`, but this return value is \`${error.error.got}\``,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.declarationPosition,
+                  length: error.error.declarationLength,
+                  label: `\`${error.error.functionName}\` declares return type \`${error.error.expected}\` here`,
+                },
+              ],
+              help: ["return a matching value or change the function return type"],
+            };
+
+          case "VARIABLE_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `\`${error.error.name}\` is annotated as \`${error.error.expected}\`, but the initializer is \`${error.error.got}\``,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.annotationPosition,
+                  length: error.error.annotationLength,
+                  label: `\`${error.error.name}\` is annotated as \`${error.error.expected}\` here`,
+                },
+              ],
+            };
+
+          case "ARGUMENT_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `argument ${error.error.argumentIndex + 1} of \`${error.error.functionName}\` must be \`${error.error.expected}\`, got \`${error.error.got}\``,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.parameterPosition,
+                  length: error.error.parameterLength,
+                  label: `parameter \`${error.error.parameterName}\` expects \`${error.error.expected}\` here`,
+                },
+              ],
+            };
+
+          case "FIELD_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `field \`${error.error.fieldName}\` of \`${error.error.structName}\` must be \`${error.error.expected}\`, got \`${error.error.got}\``,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.fieldPosition,
+                  length: error.error.fieldLength,
+                  label: `\`${error.error.fieldName}\` is declared as \`${error.error.expected}\` here`,
+                },
+              ],
+            };
+
+          case "CONDITION_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `\`${error.error.construct}\` conditions must be \`${error.error.expected}\`, got \`${error.error.got}\``,
+              primary: { position: error.error.position, length: error.error.length },
+            };
+
+          case "OPERATOR_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: operatorTypeMismatchMessage(error.error),
               primary: { position: error.error.position, length: error.error.length },
             };
 
@@ -221,11 +326,35 @@ export class DiagnosticFormatter {
       case "transpiler":
         return {
           severity: "error",
-          message: `cannot transpile unsupported node ${error.error.nodeType}`,
+          message: `internal compiler error: no JavaScript lowering for ${error.error.nodeType}`,
         };
     }
   }
 
+}
+
+function unknownFunctionMessage(error: { name: string; kind: "plain" | "scoped" | "method"; receiver?: string }): string {
+  switch (error.kind) {
+    case "plain":
+      return `unknown function \`${error.name}\``;
+    case "scoped":
+      return `unknown scoped function \`${error.name}\``;
+    case "method":
+      return `unknown method \`${error.name}\`${error.receiver ? ` for \`${error.receiver}\`` : ""}`;
+  }
+}
+
+function operatorTypeMismatchMessage(error: {
+  operator: string;
+  side: "left" | "right" | "operand";
+  expected: string;
+  got: string;
+}): string {
+  if (error.side === "operand") {
+    return `operator \`${error.operator}\` requires a \`${error.expected}\` operand, got \`${error.got}\``;
+  }
+
+  return `operator \`${error.operator}\` requires a \`${error.expected}\` ${error.side} operand, got \`${error.got}\``;
 }
 
 function helpForUnexpectedEof(expected: string): string[] {
@@ -238,6 +367,18 @@ function helpForUnexpectedEof(expected: string): string[] {
       return ["close the parenthesized expression with `)`"];
     case "RBRACE_SYMBOL":
       return ["close the block or type body with `}`"];
+    case "function return type after `->`":
+      return ["write a return type name after `->`, for example `-> Number` or `-> Void`"];
+    case "parameter type":
+      return ["write a type annotation after `:`, for example `x: Number`"];
+    case "field type in type declaration":
+      return ["write a field type after `:`, for example `x: Number`"];
+    case "field name in struct literal":
+      return ["write a field assignment like `x: value`"];
+    case "name after `::`":
+      return ["write a scoped function name after `::`"];
+    case "member name after `.`":
+      return ["write a member or method name after `.`"];
     default:
       return [];
   }

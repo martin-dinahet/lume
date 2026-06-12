@@ -110,7 +110,11 @@ export type UnaryExpressionNode = {
   length: number;
 };
 
-export type CallResolution = { type: "PLAIN" | "SCOPED" | "METHOD"; emittedName: string };
+export type CallResolution = {
+  functionId: `fn:${number}`;
+  type: "PLAIN" | "SCOPED" | "METHOD";
+  emittedName: string;
+};
 
 export type CallExpressionNode = {
   type: "CALL_EXPRESSION";

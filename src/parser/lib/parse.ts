@@ -86,15 +86,19 @@ export class Parser {
   }
 
   private consume(type: TokenType): Result<Token, ParserError> {
+    return this.consumeExpected(type, type);
+  }
+
+  private consumeExpected(type: TokenType, expected: string): Result<Token, ParserError> {
     if (this.check(type)) return Result.success(this.advance());
 
     const token = this.current();
-    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected: type, position: this.eofPosition() });
+    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected, position: this.eofPosition() });
 
     const current = this.unwrapOption(token, "Cannot consume an empty token.");
     return Result.failure({
       type: "UNEXPECTED_TOKEN",
-      expected: type,
+      expected,
       got: current.type,
       position: current.position,
       length: current.value.length,
@@ -132,7 +136,7 @@ export class Parser {
     const keyword = this.consume("TYPE_KEYWORD");
     if (keyword.isFailure()) return keyword;
 
-    const name = this.consume("IDENTIFIER");
+    const name = this.consumeExpected("IDENTIFIER", "type name");
     if (name.isFailure()) return name;
 
     const leftBrace = this.consume("LBRACE_SYMBOL");
@@ -165,13 +169,13 @@ export class Parser {
   }
 
   private parseTypeField(): Result<TypeFieldNode, ParserError> {
-    const name = this.consume("IDENTIFIER");
+    const name = this.consumeExpected("IDENTIFIER", "field name in type declaration");
     if (name.isFailure()) return name;
 
     const colon = this.consume("COLON_SYMBOL");
     if (colon.isFailure()) return colon;
 
-    const annotation = this.parseTypeAnnotation();
+    const annotation = this.parseTypeAnnotation("field type in type declaration");
     if (annotation.isFailure()) return annotation;
 
     const nameToken = name.unwrapOrThrow();
@@ -188,7 +192,7 @@ export class Parser {
     const keyword = this.consume("FN_KEYWORD");
     if (keyword.isFailure()) return keyword;
 
-    const firstName = this.consume("IDENTIFIER");
+    const firstName = this.consumeExpected("IDENTIFIER", "function name");
     if (firstName.isFailure()) return firstName;
     const firstNameToken = firstName.unwrapOrThrow();
 
@@ -202,7 +206,7 @@ export class Parser {
         length: firstNameToken.value.length,
       };
 
-      const scopedName = this.consume("IDENTIFIER");
+      const scopedName = this.consumeExpected("IDENTIFIER", "scoped function name");
       if (scopedName.isFailure()) return scopedName;
       nameToken = scopedName.unwrapOrThrow();
     }
@@ -213,7 +217,7 @@ export class Parser {
     const arrow = this.consume("ARROW_SYMBOL");
     if (arrow.isFailure()) return arrow;
 
-    const returnType = this.parseTypeAnnotation();
+    const returnType = this.parseTypeAnnotation("function return type after `->`");
     if (returnType.isFailure()) return returnType;
 
     const body = this.parseBlockBody();
@@ -254,13 +258,13 @@ export class Parser {
   }
 
   private parseFunctionParameter(allowImplicitSelf: boolean): Result<FunctionParameterNode, ParserError> {
-    const name = this.consume("IDENTIFIER");
+    const name = this.consumeExpected("IDENTIFIER", "parameter name");
     if (name.isFailure()) return name;
 
     const nameToken = name.unwrapOrThrow();
     let annotation: TypeAnnotation | undefined;
     if (this.match("COLON_SYMBOL")) {
-      const parsedAnnotation = this.parseTypeAnnotation();
+      const parsedAnnotation = this.parseTypeAnnotation("parameter type");
       if (parsedAnnotation.isFailure()) return parsedAnnotation;
       annotation = parsedAnnotation.unwrapOrThrow();
     } else if (!(allowImplicitSelf && nameToken.value === "self")) {
@@ -282,8 +286,8 @@ export class Parser {
     });
   }
 
-  private parseTypeAnnotation(): Result<TypeAnnotation, ParserError> {
-    const typeName = this.consume("IDENTIFIER");
+  private parseTypeAnnotation(expected = "type name"): Result<TypeAnnotation, ParserError> {
+    const typeName = this.consumeExpected("IDENTIFIER", expected);
     if (typeName.isFailure()) return typeName;
 
     const typeNameToken = typeName.unwrapOrThrow();
@@ -303,7 +307,7 @@ export class Parser {
 
     let annotation: TypeAnnotation | undefined;
     if (this.match("COLON_SYMBOL")) {
-      const parsedAnnotation = this.parseTypeAnnotation();
+      const parsedAnnotation = this.parseTypeAnnotation("variable annotation type");
       if (parsedAnnotation.isFailure()) return parsedAnnotation;
       annotation = parsedAnnotation.unwrapOrThrow();
     }
@@ -465,7 +469,7 @@ export class Parser {
 
     while (true) {
       if (this.match("SCOPE_SYMBOL")) {
-        const member = this.consume("IDENTIFIER");
+        const member = this.consumeExpected("IDENTIFIER", "name after `::`");
         if (member.isFailure()) return member;
 
         const memberToken = member.unwrapOrThrow();
@@ -481,7 +485,7 @@ export class Parser {
       }
 
       if (this.match("DOT_SYMBOL")) {
-        const member = this.consume("IDENTIFIER");
+        const member = this.consumeExpected("IDENTIFIER", "member name after `.`");
         if (member.isFailure()) return member;
 
         const memberToken = member.unwrapOrThrow();
@@ -617,7 +621,7 @@ export class Parser {
         return Result.failure({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: this.eofPosition() });
       }
 
-      const name = this.consume("IDENTIFIER");
+      const name = this.consumeExpected("IDENTIFIER", "field name in struct literal");
       if (name.isFailure()) return name;
       const nameToken = name.unwrapOrThrow();
 
