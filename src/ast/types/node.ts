@@ -3,10 +3,21 @@ import type { TypeAnnotation } from "./type-annotation";
 export type Node =
   | ProgramNode
   | VariableDeclarationNode
+  | TypeDeclarationNode
+  | TypeFieldNode
+  | FunctionDeclarationNode
+  | FunctionParameterNode
   | BlockStatementNode
   | IfStatementNode
+  | ReturnStatementNode
+  | ExpressionStatementNode
   | BinaryExpressionNode
   | UnaryExpressionNode
+  | CallExpressionNode
+  | ScopedAccessExpressionNode
+  | MemberAccessExpressionNode
+  | StructLiteralExpressionNode
+  | StructLiteralFieldNode
   | IdentifierNode
   | NumberLiteralNode
   | StringLiteralNode
@@ -26,6 +37,41 @@ export type VariableDeclarationNode = {
   value: Node;
 };
 
+export type TypeDeclarationNode = {
+  type: "TYPE_DECLARATION";
+  name: string;
+  namePosition: number;
+  nameLength: number;
+  fields: TypeFieldNode[];
+};
+
+export type TypeFieldNode = {
+  type: "TYPE_FIELD";
+  name: string;
+  namePosition: number;
+  nameLength: number;
+  annotation: TypeAnnotation;
+};
+
+export type FunctionDeclarationNode = {
+  type: "FUNCTION_DECLARATION";
+  name: string;
+  namePosition: number;
+  nameLength: number;
+  namespace?: IdentifierNode;
+  parameters: FunctionParameterNode[];
+  returnType: TypeAnnotation;
+  body: Node[];
+};
+
+export type FunctionParameterNode = {
+  type: "FUNCTION_PARAMETER";
+  name: string;
+  namePosition: number;
+  nameLength: number;
+  annotation?: TypeAnnotation;
+};
+
 export type BlockStatementNode = {
   type: "BLOCK_STATEMENT";
   body: Node[];
@@ -35,6 +81,18 @@ export type IfStatementNode = {
   type: "IF_STATEMENT";
   condition: Node;
   thenBody: Node[];
+};
+
+export type ReturnStatementNode = {
+  type: "RETURN_STATEMENT";
+  position: number;
+  length: number;
+  value?: Node;
+};
+
+export type ExpressionStatementNode = {
+  type: "EXPRESSION_STATEMENT";
+  value: Node;
 };
 
 export type BinaryExpressionNode = {
@@ -50,6 +108,49 @@ export type UnaryExpressionNode = {
   value: Node;
   position: number;
   length: number;
+};
+
+export type CallResolution = { type: "PLAIN" | "SCOPED" | "METHOD"; emittedName: string };
+
+export type CallExpressionNode = {
+  type: "CALL_EXPRESSION";
+  callee: Node;
+  args: Node[];
+  position: number;
+  length: number;
+  resolution?: CallResolution;
+};
+
+export type ScopedAccessExpressionNode = {
+  type: "SCOPED_ACCESS_EXPRESSION";
+  object: Node;
+  member: string;
+  memberPosition: number;
+  memberLength: number;
+};
+
+export type MemberAccessExpressionNode = {
+  type: "MEMBER_ACCESS_EXPRESSION";
+  object: Node;
+  member: string;
+  memberPosition: number;
+  memberLength: number;
+};
+
+export type StructLiteralExpressionNode = {
+  type: "STRUCT_LITERAL_EXPRESSION";
+  typeName: string;
+  typeNamePosition: number;
+  typeNameLength: number;
+  fields: StructLiteralFieldNode[];
+};
+
+export type StructLiteralFieldNode = {
+  type: "STRUCT_LITERAL_FIELD";
+  name: string;
+  namePosition: number;
+  nameLength: number;
+  value: Node;
 };
 
 export type IdentifierNode = {

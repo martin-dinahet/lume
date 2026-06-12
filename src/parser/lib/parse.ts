@@ -4,13 +4,23 @@ import type {
   BinaryExpressionNode,
   BlockStatementNode,
   BooleanLiteralNode,
+  CallExpressionNode,
+  ExpressionStatementNode,
+  FunctionDeclarationNode,
+  FunctionParameterNode,
   IdentifierNode,
   IfStatementNode,
   Node,
   NumberLiteralNode,
   ProgramNode,
+  ReturnStatementNode,
+  ScopedAccessExpressionNode,
   StringLiteralNode,
+  StructLiteralExpressionNode,
+  StructLiteralFieldNode,
   TypeAnnotation,
+  TypeDeclarationNode,
+  TypeFieldNode,
   UnaryExpressionNode,
   VariableDeclarationNode,
 } from "../../ast";
@@ -21,6 +31,7 @@ import type { ParserError } from "../types/parser-error";
 
 export class Parser {
   private position = 0;
+  private allowStructLiteral = true;
 
   private constructor(
     private readonly tokens: Token[],
@@ -94,7 +105,7 @@ export class Parser {
     const body: Node[] = [];
 
     while (!this.isAtEnd()) {
-      const statement = this.parseStatement();
+      const statement = this.parseDeclarationOrStatement();
       if (statement.isFailure()) return statement;
 
       body.push(statement.unwrapOrThrow());
@@ -103,21 +114,183 @@ export class Parser {
     return Result.success({ type: "PROGRAM", body });
   }
 
+  private parseDeclarationOrStatement(): Result<Node, ParserError> {
+    if (this.check("TYPE_KEYWORD")) return this.parseTypeDeclaration();
+    if (this.check("FN_KEYWORD")) return this.parseFunctionDeclaration();
+    return this.parseStatement();
+  }
+
   private parseStatement(): Result<Node, ParserError> {
     if (this.check("LET_KEYWORD")) return this.parseVariableDeclaration();
     if (this.check("LBRACE_SYMBOL")) return this.parseBlockStatement();
     if (this.check("IF_KEYWORD")) return this.parseIfStatement();
+    if (this.check("RETURN_KEYWORD")) return this.parseReturnStatement();
+    return this.parseExpressionStatement();
+  }
 
-    const token = this.current();
-    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected: "statement", position: this.eofPosition() });
+  private parseTypeDeclaration(): Result<TypeDeclarationNode, ParserError> {
+    const keyword = this.consume("TYPE_KEYWORD");
+    if (keyword.isFailure()) return keyword;
 
-    const current = this.unwrapOption(token, "Cannot parse an empty statement.");
-    return Result.failure({
-      type: "UNEXPECTED_TOKEN",
-      expected: "statement",
-      got: current.type,
-      position: current.position,
-      length: current.value.length,
+    const name = this.consume("IDENTIFIER");
+    if (name.isFailure()) return name;
+
+    const leftBrace = this.consume("LBRACE_SYMBOL");
+    if (leftBrace.isFailure()) return leftBrace;
+
+    const fields: TypeFieldNode[] = [];
+    while (!this.check("RBRACE_SYMBOL")) {
+      if (this.isAtEnd()) {
+        return Result.failure({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: this.eofPosition() });
+      }
+
+      const field = this.parseTypeField();
+      if (field.isFailure()) return field;
+      fields.push(field.unwrapOrThrow());
+
+      if (!this.match("COMMA_SYMBOL")) break;
+    }
+
+    const rightBrace = this.consume("RBRACE_SYMBOL");
+    if (rightBrace.isFailure()) return rightBrace;
+
+    const nameToken = name.unwrapOrThrow();
+    return Result.success({
+      type: "TYPE_DECLARATION",
+      name: nameToken.value,
+      namePosition: nameToken.position,
+      nameLength: nameToken.value.length,
+      fields,
+    });
+  }
+
+  private parseTypeField(): Result<TypeFieldNode, ParserError> {
+    const name = this.consume("IDENTIFIER");
+    if (name.isFailure()) return name;
+
+    const colon = this.consume("COLON_SYMBOL");
+    if (colon.isFailure()) return colon;
+
+    const annotation = this.parseTypeAnnotation();
+    if (annotation.isFailure()) return annotation;
+
+    const nameToken = name.unwrapOrThrow();
+    return Result.success({
+      type: "TYPE_FIELD",
+      name: nameToken.value,
+      namePosition: nameToken.position,
+      nameLength: nameToken.value.length,
+      annotation: annotation.unwrapOrThrow(),
+    });
+  }
+
+  private parseFunctionDeclaration(): Result<FunctionDeclarationNode, ParserError> {
+    const keyword = this.consume("FN_KEYWORD");
+    if (keyword.isFailure()) return keyword;
+
+    const firstName = this.consume("IDENTIFIER");
+    if (firstName.isFailure()) return firstName;
+    const firstNameToken = firstName.unwrapOrThrow();
+
+    let namespace: IdentifierNode | undefined;
+    let nameToken = firstNameToken;
+    if (this.match("SCOPE_SYMBOL")) {
+      namespace = {
+        type: "IDENTIFIER",
+        name: firstNameToken.value,
+        position: firstNameToken.position,
+        length: firstNameToken.value.length,
+      };
+
+      const scopedName = this.consume("IDENTIFIER");
+      if (scopedName.isFailure()) return scopedName;
+      nameToken = scopedName.unwrapOrThrow();
+    }
+
+    const parameters = this.parseParameterList(namespace !== undefined);
+    if (parameters.isFailure()) return parameters;
+
+    const arrow = this.consume("ARROW_SYMBOL");
+    if (arrow.isFailure()) return arrow;
+
+    const returnType = this.parseTypeAnnotation();
+    if (returnType.isFailure()) return returnType;
+
+    const body = this.parseBlockBody();
+    if (body.isFailure()) return body;
+
+    return Result.success({
+      type: "FUNCTION_DECLARATION",
+      name: nameToken.value,
+      namePosition: nameToken.position,
+      nameLength: nameToken.value.length,
+      ...(namespace ? { namespace } : {}),
+      parameters: parameters.unwrapOrThrow(),
+      returnType: returnType.unwrapOrThrow(),
+      body: body.unwrapOrThrow(),
+    });
+  }
+
+  private parseParameterList(allowImplicitSelf: boolean): Result<FunctionParameterNode[], ParserError> {
+    const leftParen = this.consume("LPAREN_SYMBOL");
+    if (leftParen.isFailure()) return leftParen;
+
+    const parameters: FunctionParameterNode[] = [];
+    if (this.match("RPAREN_SYMBOL")) return Result.success(parameters);
+
+    while (true) {
+      const parameter = this.parseFunctionParameter(allowImplicitSelf && parameters.length === 0);
+      if (parameter.isFailure()) return parameter;
+      parameters.push(parameter.unwrapOrThrow());
+
+      if (!this.match("COMMA_SYMBOL")) break;
+      if (this.check("RPAREN_SYMBOL")) break;
+    }
+
+    const rightParen = this.consume("RPAREN_SYMBOL");
+    if (rightParen.isFailure()) return rightParen;
+
+    return Result.success(parameters);
+  }
+
+  private parseFunctionParameter(allowImplicitSelf: boolean): Result<FunctionParameterNode, ParserError> {
+    const name = this.consume("IDENTIFIER");
+    if (name.isFailure()) return name;
+
+    const nameToken = name.unwrapOrThrow();
+    let annotation: TypeAnnotation | undefined;
+    if (this.match("COLON_SYMBOL")) {
+      const parsedAnnotation = this.parseTypeAnnotation();
+      if (parsedAnnotation.isFailure()) return parsedAnnotation;
+      annotation = parsedAnnotation.unwrapOrThrow();
+    } else if (!(allowImplicitSelf && nameToken.value === "self")) {
+      return Result.failure({
+        type: "UNEXPECTED_TOKEN",
+        expected: "COLON_SYMBOL",
+        got: this.current().isSome() ? this.unwrapOption(this.current(), "Cannot parse parameter.").type : "RPAREN_SYMBOL",
+        position: nameToken.position,
+        length: nameToken.value.length,
+      });
+    }
+
+    return Result.success({
+      type: "FUNCTION_PARAMETER",
+      name: nameToken.value,
+      namePosition: nameToken.position,
+      nameLength: nameToken.value.length,
+      ...(annotation ? { annotation } : {}),
+    });
+  }
+
+  private parseTypeAnnotation(): Result<TypeAnnotation, ParserError> {
+    const typeName = this.consume("IDENTIFIER");
+    if (typeName.isFailure()) return typeName;
+
+    const typeNameToken = typeName.unwrapOrThrow();
+    return Result.success({
+      name: typeNameToken.value,
+      position: typeNameToken.position,
+      length: typeNameToken.value.length,
     });
   }
 
@@ -130,15 +303,9 @@ export class Parser {
 
     let annotation: TypeAnnotation | undefined;
     if (this.match("COLON_SYMBOL")) {
-      const typeName = this.consume("IDENTIFIER");
-      if (typeName.isFailure()) return typeName;
-
-      const typeNameToken = typeName.unwrapOrThrow();
-      annotation = {
-        name: typeNameToken.value,
-        position: typeNameToken.position,
-        length: typeNameToken.value.length,
-      };
+      const parsedAnnotation = this.parseTypeAnnotation();
+      if (parsedAnnotation.isFailure()) return parsedAnnotation;
+      annotation = parsedAnnotation.unwrapOrThrow();
     }
 
     const equals = this.consume("ASSIGN_SYMBOL");
@@ -172,7 +339,10 @@ export class Parser {
     const keyword = this.consume("IF_KEYWORD");
     if (keyword.isFailure()) return keyword;
 
+    const previousAllowStructLiteral = this.allowStructLiteral;
+    this.allowStructLiteral = false;
     const condition = this.parseExpression();
+    this.allowStructLiteral = previousAllowStructLiteral;
     if (condition.isFailure()) return condition;
 
     const thenBody = this.parseBlockBody();
@@ -185,6 +355,39 @@ export class Parser {
     });
   }
 
+  private parseReturnStatement(): Result<ReturnStatementNode, ParserError> {
+    const keyword = this.consume("RETURN_KEYWORD");
+    if (keyword.isFailure()) return keyword;
+    const keywordToken = keyword.unwrapOrThrow();
+
+    let value: Node | undefined;
+    if (!this.check("SEMICOLON_SYMBOL")) {
+      const expression = this.parseExpression();
+      if (expression.isFailure()) return expression;
+      value = expression.unwrapOrThrow();
+    }
+
+    const semicolon = this.consume("SEMICOLON_SYMBOL");
+    if (semicolon.isFailure()) return semicolon;
+
+    return Result.success({
+      type: "RETURN_STATEMENT",
+      position: keywordToken.position,
+      length: keywordToken.value.length,
+      ...(value ? { value } : {}),
+    });
+  }
+
+  private parseExpressionStatement(): Result<ExpressionStatementNode, ParserError> {
+    const value = this.parseExpression();
+    if (value.isFailure()) return value;
+
+    const semicolon = this.consume("SEMICOLON_SYMBOL");
+    if (semicolon.isFailure()) return semicolon;
+
+    return Result.success({ type: "EXPRESSION_STATEMENT", value: value.unwrapOrThrow() });
+  }
+
   private parseBlockBody(): Result<Node[], ParserError> {
     const leftBrace = this.consume("LBRACE_SYMBOL");
     if (leftBrace.isFailure()) return leftBrace;
@@ -195,7 +398,7 @@ export class Parser {
         return Result.failure({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: this.eofPosition() });
       }
 
-      const statement = this.parseStatement();
+      const statement = this.parseDeclarationOrStatement();
       if (statement.isFailure()) return statement;
 
       body.push(statement.unwrapOrThrow());
@@ -253,7 +456,85 @@ export class Parser {
       return Result.success(unaryExpression);
     }
 
-    return this.parsePrimary();
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): Result<Node, ParserError> {
+    let expression = this.parsePrimary();
+    if (expression.isFailure()) return expression;
+
+    while (true) {
+      if (this.match("SCOPE_SYMBOL")) {
+        const member = this.consume("IDENTIFIER");
+        if (member.isFailure()) return member;
+
+        const memberToken = member.unwrapOrThrow();
+        const scopedAccess: ScopedAccessExpressionNode = {
+          type: "SCOPED_ACCESS_EXPRESSION",
+          object: expression.unwrapOrThrow(),
+          member: memberToken.value,
+          memberPosition: memberToken.position,
+          memberLength: memberToken.value.length,
+        };
+        expression = Result.success(scopedAccess);
+        continue;
+      }
+
+      if (this.match("DOT_SYMBOL")) {
+        const member = this.consume("IDENTIFIER");
+        if (member.isFailure()) return member;
+
+        const memberToken = member.unwrapOrThrow();
+        expression = Result.success({
+          type: "MEMBER_ACCESS_EXPRESSION",
+          object: expression.unwrapOrThrow(),
+          member: memberToken.value,
+          memberPosition: memberToken.position,
+          memberLength: memberToken.value.length,
+        });
+        continue;
+      }
+
+      if (this.match("LPAREN_SYMBOL")) {
+        const args = this.parseExpressionList("RPAREN_SYMBOL");
+        if (args.isFailure()) return args;
+
+        const rightParen = this.consume("RPAREN_SYMBOL");
+        if (rightParen.isFailure()) return rightParen;
+        const rightParenToken = rightParen.unwrapOrThrow();
+        const callee = expression.unwrapOrThrow();
+        const calleeSpan = this.spanForParsedNode(callee);
+        const callExpression: CallExpressionNode = {
+          type: "CALL_EXPRESSION",
+          callee,
+          args: args.unwrapOrThrow(),
+          position: calleeSpan.position,
+          length: rightParenToken.position + rightParenToken.value.length - calleeSpan.position,
+        };
+        expression = Result.success(callExpression);
+        continue;
+      }
+
+      break;
+    }
+
+    return expression;
+  }
+
+  private parseExpressionList(endToken: TokenType): Result<Node[], ParserError> {
+    const expressions: Node[] = [];
+    if (this.check(endToken)) return Result.success(expressions);
+
+    while (true) {
+      const expression = this.parseExpression();
+      if (expression.isFailure()) return expression;
+      expressions.push(expression.unwrapOrThrow());
+
+      if (!this.match("COMMA_SYMBOL")) break;
+      if (this.check(endToken)) break;
+    }
+
+    return Result.success(expressions);
   }
 
   private parsePrimary(): Result<Node, ParserError> {
@@ -292,6 +573,8 @@ export class Parser {
 
     if (this.match("IDENTIFIER")) {
       const token = this.previous();
+      if (this.allowStructLiteral && this.check("LBRACE_SYMBOL")) return this.parseStructLiteral(token);
+
       const identifier: IdentifierNode = {
         type: "IDENTIFIER",
         name: token.value,
@@ -322,6 +605,96 @@ export class Parser {
       position: current.position,
       length: current.value.length,
     });
+  }
+
+  private parseStructLiteral(typeName: Token): Result<StructLiteralExpressionNode, ParserError> {
+    const leftBrace = this.consume("LBRACE_SYMBOL");
+    if (leftBrace.isFailure()) return leftBrace;
+
+    const fields: StructLiteralFieldNode[] = [];
+    while (!this.check("RBRACE_SYMBOL")) {
+      if (this.isAtEnd()) {
+        return Result.failure({ type: "UNEXPECTED_EOF", expected: "RBRACE_SYMBOL", position: this.eofPosition() });
+      }
+
+      const name = this.consume("IDENTIFIER");
+      if (name.isFailure()) return name;
+      const nameToken = name.unwrapOrThrow();
+
+      const colon = this.consume("COLON_SYMBOL");
+      if (colon.isFailure()) return colon;
+
+      const value = this.parseExpression();
+      if (value.isFailure()) return value;
+
+      fields.push({
+        type: "STRUCT_LITERAL_FIELD",
+        name: nameToken.value,
+        namePosition: nameToken.position,
+        nameLength: nameToken.value.length,
+        value: value.unwrapOrThrow(),
+      });
+
+      if (!this.match("COMMA_SYMBOL")) break;
+    }
+
+    const rightBrace = this.consume("RBRACE_SYMBOL");
+    if (rightBrace.isFailure()) return rightBrace;
+
+    return Result.success({
+      type: "STRUCT_LITERAL_EXPRESSION",
+      typeName: typeName.value,
+      typeNamePosition: typeName.position,
+      typeNameLength: typeName.value.length,
+      fields,
+    });
+  }
+
+  private spanForParsedNode(node: Node): { position: number; length: number } {
+    switch (node.type) {
+      case "IDENTIFIER":
+      case "NUMBER_LITERAL":
+      case "STRING_LITERAL":
+      case "BOOLEAN_LITERAL":
+        return { position: node.position, length: node.length };
+      case "UNARY_EXPRESSION": {
+        const value = this.spanForParsedNode(node.value);
+        return { position: node.position, length: value.position + value.length - node.position };
+      }
+      case "BINARY_EXPRESSION": {
+        const left = this.spanForParsedNode(node.left);
+        const right = this.spanForParsedNode(node.right);
+        return { position: left.position, length: right.position + right.length - left.position };
+      }
+      case "CALL_EXPRESSION":
+        return { position: node.position, length: node.length };
+      case "SCOPED_ACCESS_EXPRESSION":
+      case "MEMBER_ACCESS_EXPRESSION": {
+        const object = this.spanForParsedNode(node.object);
+        return { position: object.position, length: node.memberPosition + node.memberLength - object.position };
+      }
+      case "STRUCT_LITERAL_EXPRESSION":
+        return { position: node.typeNamePosition, length: node.typeNameLength };
+      case "VARIABLE_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+      case "TYPE_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+      case "TYPE_FIELD":
+        return { position: node.namePosition, length: node.nameLength };
+      case "FUNCTION_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+      case "FUNCTION_PARAMETER":
+        return { position: node.namePosition, length: node.nameLength };
+      case "RETURN_STATEMENT":
+        return { position: node.position, length: node.length };
+      case "EXPRESSION_STATEMENT":
+        return this.spanForParsedNode(node.value);
+      case "BLOCK_STATEMENT":
+      case "IF_STATEMENT":
+      case "PROGRAM":
+      case "STRUCT_LITERAL_FIELD":
+        return { position: 0, length: 1 };
+    }
   }
 
   private unwrapOption<T>(option: Option<T>, message: string): T {
