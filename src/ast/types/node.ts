@@ -1,4 +1,4 @@
-import type { TypeAnnotation } from "./type-annotation";
+import type { ReturnType, TypeAnnotation } from "./type-annotation";
 
 export type Node =
   | ProgramNode
@@ -60,7 +60,7 @@ export type FunctionDeclarationNode = {
   nameLength: number;
   namespace?: IdentifierNode;
   parameters: FunctionParameterNode[];
-  returnType: TypeAnnotation;
+  returnType: ReturnType;
   body: Node[];
 };
 

@@ -23,6 +23,7 @@ export type TokenType =
   | "DIV_SYMBOL"
   | "MOD_SYMBOL"
   | "POW_SYMBOL"
+  | "QUESTION_SYMBOL"
   | "SCOPE_SYMBOL"
   | "DOT_SYMBOL"
   | "COMMA_SYMBOL"

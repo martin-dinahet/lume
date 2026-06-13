@@ -23,4 +23,4 @@ export type {
   UnaryExpressionNode,
   VariableDeclarationNode,
 } from "./types/node";
-export type { TypeAnnotation } from "./types/type-annotation";
+export type { ReturnType, TypeAnnotation } from "./types/type-annotation";

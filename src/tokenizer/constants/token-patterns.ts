@@ -26,6 +26,7 @@ export const TOKEN_PATTERNS: [TokenType, RegExp][] = [
   ["MUL_SYMBOL", /^\*/],
   ["DIV_SYMBOL", /^\//],
   ["MOD_SYMBOL", /^%/],
+  ["QUESTION_SYMBOL", /^\?/],
   ["SCOPE_SYMBOL", /^::/],
   ["DOT_SYMBOL", /^\./],
   ["COMMA_SYMBOL", /^,/],

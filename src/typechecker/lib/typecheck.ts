@@ -12,6 +12,7 @@ import type {
   Node,
   NumberLiteralNode,
   ProgramNode,
+  ReturnType,
   ScopedAccessExpressionNode,
   StringLiteralNode,
   StructLiteralExpressionNode,
@@ -93,7 +94,7 @@ export class Typechecker {
       }
 
       this.types.set(node.name, {
-        type: { kind: "struct", name: node.name },
+        type: { kind: "named", name: node.name },
         position: node.namePosition,
         length: node.nameLength,
         builtin: false,
@@ -182,7 +183,7 @@ export class Typechecker {
   }
 
   private buildFunctionSymbol(node: FunctionDeclarationNode): Result<FunctionSymbol, TypecheckerError> {
-    const returnType = this.resolveTypeAnnotation(node.returnType);
+    const returnType = this.resolveReturnType(node.returnType);
     if (returnType.isFailure()) return returnType;
 
     const params: ParameterSymbol[] = [];
@@ -587,7 +588,17 @@ export class Typechecker {
       const receiverType = this.checkExpression(callee.object, scope);
       if (receiverType.isFailure()) return receiverType;
 
-      const typeName = receiverType.unwrapOrThrow().name;
+      const receiver = receiverType.unwrapOrThrow();
+      if (receiver.kind !== "named") {
+        return Result.failure({
+          type: "INVALID_RECEIVER",
+          receiver: this.formatType(receiver),
+          position: callee.memberPosition,
+          length: callee.memberLength,
+        });
+      }
+
+      const typeName = receiver.name;
       const method = this.lookupFunctionSymbol(this.methodsByReceiver.get(typeName)?.get(callee.member));
       if (method) return Result.success({ symbol: method, receiver: callee.object });
 
@@ -629,6 +640,15 @@ export class Typechecker {
     if (receiverType.isFailure()) return receiverType;
 
     const receiver = receiverType.unwrapOrThrow();
+    if (receiver.kind !== "named") {
+      return Result.failure({
+        type: "INVALID_RECEIVER",
+        receiver: this.formatType(receiver),
+        position: node.memberPosition,
+        length: node.memberLength,
+      });
+    }
+
     const fields = this.fieldsByType.get(receiver.name);
     if (!fields) {
       return Result.failure({
@@ -735,6 +755,30 @@ export class Typechecker {
       position: annotation.position,
       length: annotation.length,
     });
+  }
+
+  private resolveReturnType(returnType: ReturnType): Result<LumeType, TypecheckerError> {
+    const inner = this.resolveTypeAnnotation(returnType.inner);
+    if (inner.isFailure()) return inner;
+
+    switch (returnType.kind) {
+      case "Plain":
+        return inner;
+
+      case "Option":
+        return Result.success({ kind: "option", inner: inner.unwrapOrThrow() });
+
+      case "Result": {
+        const error = this.resolveTypeAnnotation(returnType.error);
+        if (error.isFailure()) return error;
+
+        return Result.success({
+          kind: "result",
+          inner: inner.unwrapOrThrow(),
+          error: error.unwrapOrThrow(),
+        });
+      }
+    }
   }
 
   private assertReturnAssignable(
@@ -861,11 +905,31 @@ export class Typechecker {
   }
 
   private isSameType(left: LumeType, right: LumeType): boolean {
-    return left.kind === right.kind && left.name === right.name;
+    if (left.kind !== right.kind) return false;
+
+    switch (left.kind) {
+      case "named":
+        return right.kind === "named" && left.name === right.name;
+
+      case "option":
+        return right.kind === "option" && this.isSameType(left.inner, right.inner);
+
+      case "result":
+        return right.kind === "result" && this.isSameType(left.inner, right.inner) && this.isSameType(left.error, right.error);
+    }
   }
 
   private formatType(type: LumeType): string {
-    return type.name;
+    switch (type.kind) {
+      case "named":
+        return type.name;
+
+      case "option":
+        return `Option<${this.formatType(type.inner)}>`;
+
+      case "result":
+        return `Result<${this.formatType(type.inner)}, ${this.formatType(type.error)}>`;
+    }
   }
 
   private isNumericOperator(operator: string): boolean {

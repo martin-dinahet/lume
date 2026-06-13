@@ -14,6 +14,7 @@ import type {
   NumberLiteralNode,
   ProgramNode,
   ReturnStatementNode,
+  ReturnType,
   ScopedAccessExpressionNode,
   StringLiteralNode,
   StructLiteralExpressionNode,
@@ -217,7 +218,7 @@ export class Parser {
     const arrow = this.consume("ARROW_SYMBOL");
     if (arrow.isFailure()) return arrow;
 
-    const returnType = this.parseTypeAnnotation("function return type after `->`");
+    const returnType = this.parseReturnType();
     if (returnType.isFailure()) return returnType;
 
     const body = this.parseBlockBody();
@@ -296,6 +297,27 @@ export class Parser {
       position: typeNameToken.position,
       length: typeNameToken.value.length,
     });
+  }
+
+  private parseReturnType(): Result<ReturnType, ParserError> {
+    const inner = this.parseTypeAnnotation("function return type after `->`");
+    if (inner.isFailure()) return inner;
+
+    const innerAnnotation = inner.unwrapOrThrow();
+    if (!this.match("QUESTION_SYMBOL")) return Result.success({ kind: "Plain", inner: innerAnnotation });
+
+    if (this.check("IDENTIFIER")) {
+      const error = this.parseTypeAnnotation("result error type after `?`");
+      if (error.isFailure()) return error;
+
+      return Result.success({
+        kind: "Result",
+        inner: innerAnnotation,
+        error: error.unwrapOrThrow(),
+      });
+    }
+
+    return Result.success({ kind: "Option", inner: innerAnnotation });
   }
 
   private parseVariableDeclaration(): Result<VariableDeclarationNode, ParserError> {
