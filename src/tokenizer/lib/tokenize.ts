@@ -1,42 +1,60 @@
-import { err, ok, type Result } from "@punpun-dev/ts-result";
+import { Option } from "@punpun-dev/ts-option";
+import { Result } from "@punpun-dev/ts-result";
 import { TOKEN_PATTERNS } from "../constants/token-patterns";
 import type { Token } from "../types/token";
 import type { TokenizerError } from "../types/tokenizer-error";
 
-export function tokenize(input: string): Result<Token[], TokenizerError> {
-  const tokens: Token[] = [];
-  let position = 0;
+export class Tokenizer {
+  private readonly tokens: Token[] = [];
+  private position = 0;
 
-  function isAtEnd(): boolean {
-    return position >= input.length;
+  private constructor(private readonly input: string) {}
+
+  static tokenize(input: string): Result<Token[], TokenizerError> {
+    return new Tokenizer(input).tokenize();
   }
 
-  function skipWhitespace(): void {
-    const whitespace = input.slice(position).match(/^\s+/);
-    if (whitespace) position += whitespace[0].length;
+  private tokenize(): Result<Token[], TokenizerError> {
+    while (!this.isAtEnd()) {
+      this.skipWhitespace();
+      if (this.isAtEnd()) break;
+
+      const token = this.matchToken();
+      if (token.isNone()) {
+        return Result.failure({ type: "UNEXPECTED_CHARACTER", input: this.input, position: this.position });
+      }
+
+      const matched = this.unwrapOption(token);
+      this.tokens.push(matched);
+      this.position += matched.value.length;
+    }
+
+    return Result.success(this.tokens);
   }
 
-  function matchToken(): Token | null {
-    const remaining = input.slice(position);
+  private isAtEnd(): boolean {
+    return this.position >= this.input.length;
+  }
+
+  private skipWhitespace(): void {
+    const whitespace = this.input.slice(this.position).match(/^\s+/);
+    if (whitespace) this.position += whitespace[0].length;
+  }
+
+  private matchToken(): Option<Token> {
+    const remaining = this.input.slice(this.position);
 
     for (const [type, pattern] of TOKEN_PATTERNS) {
       const match = remaining.match(pattern);
-      if (match) return { type, value: match[0], position };
+      if (match) return Option.some({ type, value: match[0], position: this.position });
     }
 
-    return null;
+    return Option.none();
   }
 
-  while (!isAtEnd()) {
-    skipWhitespace();
-    if (isAtEnd()) break;
+  private unwrapOption<T>(option: Option<T>): T {
+    if (option.isSome()) return option.value;
 
-    const token = matchToken();
-    if (!token) return err({ type: "UNEXPECTED_CHARACTER", input, position });
-
-    tokens.push(token);
-    position += token.value.length;
+    throw new Error("Cannot unwrap an empty option.");
   }
-
-  return ok(tokens);
 }

@@ -3,9 +3,10 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "litescript",
+      "name": "lume",
       "dependencies": {
-        "@punpun-dev/ts-result": "^0.1.3",
+        "@punpun-dev/ts-option": "0.1.0",
+        "@punpun-dev/ts-result": "0.1.4",
       },
       "devDependencies": {
         "@biomejs/biome": "2.4.14",
@@ -35,7 +36,9 @@
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.4.14", "", { "os": "win32", "cpu": "x64" }, "sha512-WL0EG5qE+EAKomGXbf2g6VnSKJhTL3tXC0QRzWRwA5VpjxNYa6H4P7ZWfymbGE4IhZZQi1KXQ2R0YjwInmz2fA=="],
 
-    "@punpun-dev/ts-result": ["@punpun-dev/ts-result@0.1.3", "", {}, "sha512-KC1p4IAfvsVsqForLFJ6W0trc6WSKCtAUjTZo477bj/y52tZGuc3I1pkqiWhqUT57LPasCVmghRhy89KzC4pow=="],
+    "@punpun-dev/ts-option": ["@punpun-dev/ts-option@0.1.0", "", {}, "sha512-TD3QXTUFWXTse5HhVytWjMfDBF4u/9grfFO/pgU1Oavd8NbDCHPyZcviGi9x9lsK4xs4TnIV7mWV10aFjDDWiQ=="],
+
+    "@punpun-dev/ts-result": ["@punpun-dev/ts-result@0.1.4", "", { "dependencies": { "@punpun-dev/ts-option": "^0.1.0" } }, "sha512-9LEgx77wi7aDs1AMBmEk0O31f/rz7p/AHrwBM2jOshkFoYbZcurwk8PWgo1R246LSTNe92OgWb0MpaNKdoB7fg=="],
 
     "@types/bun": ["@types/bun@1.3.13", "", { "dependencies": { "bun-types": "1.3.13" } }, "sha512-9fqXWk5YIHGGnUau9TEi+qdlTYDAnOj+xLCmSTwXfAIqXr2x4tytJb43E9uCvt09zJURKXwAtkoH4nLQfzeTXw=="],
 

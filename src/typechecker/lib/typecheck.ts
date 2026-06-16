@@ -1,1461 +1,1043 @@
-import { err, ok, type Result } from "@punpun-dev/ts-result";
-import {
-  BOOLEAN_TYPE,
-  NUMBER_TYPE,
-  STRING_TYPE,
-  VOID_TYPE,
-  formatType,
-  isKnownType,
-  isTypeAssignable,
-  isTypeEqual,
-  isVoidType,
-  optionType,
-  resultType,
-  type EnumVariant,
-  type FnParam,
-  type ImplMethod,
-  type Node,
-  type StructField,
-  type TypeReference,
+import { Option } from "@punpun-dev/ts-option";
+import { Result } from "@punpun-dev/ts-result";
+import type {
+  BinaryExpressionNode,
+  BlockStatementNode,
+  BooleanLiteralNode,
+  CallExpressionNode,
+  FunctionDeclarationNode,
+  IdentifierNode,
+  IfStatementNode,
+  MemberAccessExpressionNode,
+  Node,
+  NumberLiteralNode,
+  ProgramNode,
+  ReturnType,
+  ScopedAccessExpressionNode,
+  StringLiteralNode,
+  StructLiteralExpressionNode,
+  TypeAnnotation,
+  UnaryExpressionNode,
+  VariableDeclarationNode,
 } from "../../ast";
-import {
-  ERROR_TRAIT,
-  STDLIB_FUNCTIONS,
-  doesTypeImplementTrait,
-  getStdlibMethod,
-  type TraitImplementation,
-} from "../../stdlib";
-import { BOOLEAN_OPERATORS, COMPARISON_OPERATORS, NUMBER_OPERATORS } from "../constants/operators";
-import type { FunctionSignature } from "../types/function-signature";
+import { BOOLEAN_TYPE, LUME_TYPES, NUMBER_TYPE, STRING_TYPE, VOID_TYPE } from "../constants/lume-types";
+import type { FunctionId, FunctionKind, FunctionSymbol, ParameterSymbol, ResolvedCall } from "../types/function-symbol";
+import type { LumeType } from "../types/lume-type";
+import type { LocalBinding } from "../types/local-binding";
 import type { TypecheckerError } from "../types/typechecker-error";
 
-export function typecheck(ast: Node): Result<Node, TypecheckerError> {
-  const functions = new Map<string, FunctionSignature>();
-  const structs = new Map<string, StructField[]>();
-  const enums = new Map<string, EnumVariant[]>();
-  const methods = new Map<string, FunctionSignature>();
-  const traitImplementations: TraitImplementation[] = [];
-  const knownNamedTypes = new Set<string>();
+type Scope = {
+  bindings: Map<string, LocalBinding>;
+  parent: Option<Scope>;
+};
 
-  for (const fn of STDLIB_FUNCTIONS) {
-    functions.set(fn.name, {
-      name: fn.name,
-      qualifiedName: fn.qualifiedName,
-      params: fn.params.map((param) => ({
-        name: param.name,
-        valueType: param.valueType,
-        trait: param.trait,
-        variadic: param.variadic,
-        minCount: param.minCount,
-      })),
-      returnType: fn.returnType,
-      errorType: undefined,
-      optionType: undefined,
-      kind: "native",
+type FunctionContext = {
+  symbol: FunctionSymbol;
+};
+
+type FieldSymbol = {
+  type: LumeType;
+  position: number;
+  length: number;
+};
+
+export class Typechecker {
+  private readonly types = new Map<string, { type: LumeType; position: number; length: number; builtin: boolean }>();
+  private readonly fieldsByType = new Map<string, Map<string, FieldSymbol>>();
+  private readonly functionsByKey = new Map<string, FunctionId>();
+  private readonly methodsByReceiver = new Map<string, Map<string, FunctionId>>();
+  private readonly functionSymbols = new Map<FunctionId, FunctionSymbol>();
+  private nextFunctionId = 0;
+
+  private constructor(private readonly ast: Node) {
+    for (const [name, type] of LUME_TYPES) {
+      this.types.set(name, { type, position: 0, length: name.length, builtin: true });
+    }
+  }
+
+  static typecheck(ast: Node): Result<Node, TypecheckerError> {
+    return new Typechecker(ast).typecheck();
+  }
+
+  private typecheck(): Result<Node, TypecheckerError> {
+    if (this.ast.type !== "PROGRAM") return Result.failure({ type: "EXPECTED_PROGRAM", got: this.ast.type });
+
+    const types = this.registerTypeDeclarations(this.ast);
+    if (types.isFailure()) return types;
+
+    const fields = this.resolveTypeFields(this.ast);
+    if (fields.isFailure()) return fields;
+
+    const functions = this.registerFunctionDeclarations(this.ast);
+    if (functions.isFailure()) return functions;
+
+    const checked = this.checkStatements(this.ast.body, this.createRootScope(), undefined);
+    if (checked.isFailure()) return checked;
+
+    return Result.success(this.ast);
+  }
+
+  private registerTypeDeclarations(program: ProgramNode): Result<void, TypecheckerError> {
+    for (const node of program.body) {
+      if (node.type !== "TYPE_DECLARATION") continue;
+
+      const existing = this.types.get(node.name);
+      if (existing) {
+        return Result.failure({
+          type: "DUPLICATE_TYPE",
+          name: node.name,
+          position: node.namePosition,
+          length: node.nameLength,
+          previousPosition: existing.position,
+          previousLength: existing.length,
+        });
+      }
+
+      this.types.set(node.name, {
+        type: { kind: "named", name: node.name },
+        position: node.namePosition,
+        length: node.nameLength,
+        builtin: false,
+      });
+    }
+
+    return Result.success(undefined);
+  }
+
+  private resolveTypeFields(program: ProgramNode): Result<void, TypecheckerError> {
+    for (const node of program.body) {
+      if (node.type !== "TYPE_DECLARATION") continue;
+
+      const fields = new Map<string, FieldSymbol>();
+      for (const field of node.fields) {
+        const existing = fields.get(field.name);
+        if (existing) {
+          return Result.failure({
+            type: "DUPLICATE_FIELD",
+            name: field.name,
+            position: field.namePosition,
+            length: field.nameLength,
+            previousPosition: existing.position,
+            previousLength: existing.length,
+          });
+        }
+
+        const fieldType = this.resolveTypeAnnotation(field.annotation);
+        if (fieldType.isFailure()) return fieldType;
+
+        fields.set(field.name, {
+          type: fieldType.unwrapOrThrow(),
+          position: field.namePosition,
+          length: field.nameLength,
+        });
+      }
+      this.fieldsByType.set(node.name, fields);
+    }
+
+    return Result.success(undefined);
+  }
+
+  private registerFunctionDeclarations(program: ProgramNode): Result<void, TypecheckerError> {
+    for (const node of program.body) {
+      if (node.type !== "FUNCTION_DECLARATION") continue;
+
+      const symbol = this.buildFunctionSymbol(node);
+      if (symbol.isFailure()) return symbol;
+      const functionSymbol = symbol.unwrapOrThrow();
+
+      if (functionSymbol.kind === "method" && node.namespace) {
+        const methods = this.methodsByReceiver.get(node.namespace.name) ?? new Map<string, FunctionId>();
+        const existing = this.lookupFunctionSymbol(methods.get(node.name));
+        if (existing) return this.duplicateFunction(node, functionSymbol.displayName, existing);
+
+        methods.set(node.name, functionSymbol.id);
+        this.methodsByReceiver.set(node.namespace.name, methods);
+        this.functionSymbols.set(functionSymbol.id, functionSymbol);
+        continue;
+      }
+
+      const key = this.keyForFunctionDeclaration(node);
+      const existing = this.lookupFunctionSymbol(this.functionsByKey.get(key));
+      if (existing) return this.duplicateFunction(node, functionSymbol.displayName, existing);
+
+      this.functionsByKey.set(key, functionSymbol.id);
+      this.functionSymbols.set(functionSymbol.id, functionSymbol);
+    }
+
+    return Result.success(undefined);
+  }
+
+  private duplicateFunction(
+    node: FunctionDeclarationNode,
+    name: string,
+    existing: FunctionSymbol,
+  ): Result<void, TypecheckerError> {
+    return Result.failure({
+      type: "DUPLICATE_FUNCTION",
+      name,
+      position: node.namePosition,
+      length: node.nameLength,
+      previousPosition: existing.declarationSpan.position,
+      previousLength: existing.declarationSpan.length,
     });
   }
 
-  function collectStructs(nodes: Node[]): Result<void, TypecheckerError> {
-    for (const node of nodes) {
-      if (node.type !== "STRUCT_DECLARATION") continue;
+  private buildFunctionSymbol(node: FunctionDeclarationNode): Result<FunctionSymbol, TypecheckerError> {
+    const returnType = this.resolveReturnType(node.returnType);
+    if (returnType.isFailure()) return returnType;
 
-      if (structs.has(node.name) || enums.has(node.name) || functions.has(node.name))
-        return err({ type: "DUPLICATE_STRUCT", name: node.name });
+    const params: ParameterSymbol[] = [];
+    let kind: FunctionKind = node.namespace ? "scoped" : "plain";
+    let receiverType: LumeType | undefined;
 
-      const fieldNames = new Set<string>();
-      for (const field of node.fields) {
-        if (fieldNames.has(field.name)) {
-          return err({ type: "DUPLICATE_STRUCT_FIELD", structName: node.name, fieldName: field.name });
-        }
+    for (let index = 0; index < node.parameters.length; index += 1) {
+      const parameter = node.parameters[index];
+      if (!parameter) continue;
 
-        fieldNames.add(field.name);
-      }
-
-      structs.set(node.name, node.fields);
-      knownNamedTypes.add(node.name);
-    }
-
-    return ok(undefined);
-  }
-
-  function collectEnums(nodes: Node[]): Result<void, TypecheckerError> {
-    for (const node of nodes) {
-      if (node.type !== "ENUM_DECLARATION") continue;
-
-      if (structs.has(node.name) || enums.has(node.name) || functions.has(node.name))
-        return err({ type: "DUPLICATE_ENUM", name: node.name });
-
-      const variantNames = new Set<string>();
-      for (const variant of node.variants) {
-        if (variantNames.has(variant.name)) {
-          return err({ type: "DUPLICATE_ENUM_VARIANT", enumName: node.name, variantName: variant.name });
-        }
-
-        variantNames.add(variant.name);
-      }
-
-      enums.set(node.name, node.variants);
-      knownNamedTypes.add(node.name);
-    }
-
-    return ok(undefined);
-  }
-
-  function validateStructFields(): Result<void, TypecheckerError> {
-    for (const [structName, fields] of structs) {
-      for (const field of fields) {
-        if (!isKnownType(field.valueType, knownNamedTypes) || isVoidType(field.valueType)) {
-          return err({
-            type: "UNSUPPORTED_FIELD_TYPE",
-            structName,
-            fieldName: field.name,
-            fieldType: formatType(field.valueType),
+      if (index === 0 && node.namespace && parameter.name === "self" && !parameter.annotation) {
+        const receiver = this.types.get(node.namespace.name);
+        if (!receiver || receiver.builtin) {
+          return Result.failure({
+            type: "UNKNOWN_TYPE",
+            name: node.namespace.name,
+            position: node.namespace.position,
+            length: node.namespace.length,
           });
         }
+        receiverType = receiver.type;
+        params.push({
+          name: parameter.name,
+          type: receiver.type,
+          span: { position: parameter.namePosition, length: parameter.nameLength },
+        });
+        kind = "method";
+        continue;
       }
-    }
 
-    return ok(undefined);
-  }
-
-  function validateEnumVariants(): Result<void, TypecheckerError> {
-    for (const [enumName, variants] of enums) {
-      for (const variant of variants) {
-        if (
-          variant.payloadType &&
-          (!isKnownType(variant.payloadType, knownNamedTypes) || isVoidType(variant.payloadType))
-        ) {
-          return err({
-            type: "UNSUPPORTED_FIELD_TYPE",
-            structName: enumName,
-            fieldName: variant.name,
-            fieldType: formatType(variant.payloadType),
-          });
-        }
-      }
-    }
-
-    return ok(undefined);
-  }
-
-  function collectTraitImplementations(nodes: Node[]): Result<void, TypecheckerError> {
-    const seen = new Set<string>();
-
-    for (const node of nodes) {
-      if (node.type !== "IMPL_DECLARATION") continue;
-
-      if (node.traitName !== ERROR_TRAIT.name) return err({ type: "UNKNOWN_TRAIT", name: node.traitName });
-      if (!isKnownType(node.targetType, knownNamedTypes) || isVoidType(node.targetType)) {
-        return err({
-          type: "INVALID_IMPL_TARGET",
-          traitName: node.traitName,
-          targetType: formatType(node.targetType),
+      if (!parameter.annotation) {
+        return Result.failure({
+          type: "UNKNOWN_TYPE",
+          name: parameter.name,
+          position: parameter.namePosition,
+          length: parameter.nameLength,
         });
       }
 
-      const key = `${node.traitName}:${formatType(node.targetType)}`;
-      if (seen.has(key))
-        return err({ type: "DUPLICATE_IMPL", traitName: node.traitName, targetType: formatType(node.targetType) });
-
-      seen.add(key);
-      traitImplementations.push({ trait: ERROR_TRAIT, targetType: node.targetType });
-    }
-
-    return ok(undefined);
-  }
-
-  function collectImplMethods(nodes: Node[]): Result<void, TypecheckerError> {
-    for (const node of nodes) {
-      if (node.type !== "IMPL_BLOCK") continue;
-
-      if (
-        node.targetType.type !== "NAMED_TYPE" ||
-        (!structs.has(node.targetType.name) && !enums.has(node.targetType.name))
-      ) {
-        return err({ type: "INVALID_IMPL_TARGET", traitName: "<inherent>", targetType: formatType(node.targetType) });
-      }
-
-      const typeName = formatType(node.targetType);
-      for (const method of node.methods) {
-        const key = methodKey(typeName, method.name, method.isStatic);
-        if (methods.has(key) || methods.has(methodKey(typeName, method.name, !method.isStatic))) {
-          return err({ type: "DUPLICATE_METHOD", typeName, methodName: method.name });
-        }
-
-        const validated = validateImplMethod(typeName, method);
-        if (validated.isErr()) return validated;
-
-        const params = method.params.map((param) => ({ name: param.name, valueType: param.valueType }));
-        methods.set(key, {
-          name: method.name,
-          qualifiedName: `${typeName}${method.isStatic ? "::" : "."}${method.name}`,
-          params,
-          returnType: method.returnType,
-          errorType: method.errorType,
-          optionType: method.optionType,
-          kind: "method",
-        });
-      }
-    }
-
-    return ok(undefined);
-  }
-
-  function validateImplMethod(typeName: string, method: ImplMethod): Result<void, TypecheckerError> {
-    if (!method.isStatic) {
-      const self = method.params[0];
-      if (!self || self.name !== "self") {
-        return err({ type: "INVALID_METHOD_RECEIVER", typeName, methodName: method.name });
-      }
-
-      self.valueType = { type: "NAMED_TYPE", name: typeName };
-      if (method.params.slice(1).some((param) => param.name === "self")) {
-        return err({ type: "INVALID_METHOD_RECEIVER", typeName, methodName: method.name });
-      }
-    } else if (method.params.some((param) => param.name === "self")) {
-      return err({ type: "INVALID_METHOD_RECEIVER", typeName, methodName: method.name });
-    }
-
-    const returnType = validateReturnType(method.name, method.returnType);
-    if (returnType.isErr()) return returnType;
-
-    if (method.errorType) {
-      const errorType = validateErrorType(method.name, method.errorType);
-      if (errorType.isErr()) return errorType;
-    }
-
-    if (method.optionType && isVoidType(method.optionType)) {
-      return err({
-        type: "UNSUPPORTED_RETURN_TYPE",
-        functionName: method.name,
-        returnType: `${formatType(method.returnType)} ?`,
+      const parameterType = this.resolveTypeAnnotation(parameter.annotation);
+      if (parameterType.isFailure()) return parameterType;
+      params.push({
+        name: parameter.name,
+        type: parameterType.unwrapOrThrow(),
+        span: { position: parameter.namePosition, length: parameter.nameLength },
       });
     }
 
-    const params = validateParams(method.name, method.isStatic ? method.params : method.params.slice(1));
-    if (params.isErr()) return params;
-
-    return ok(undefined);
+    const namespaceName = node.namespace?.name;
+    const symbol: FunctionSymbol = {
+      id: this.createFunctionId(),
+      name: node.name,
+      displayName: namespaceName ? `${namespaceName}::${node.name}` : node.name,
+      ...(namespaceName ? { namespace: namespaceName } : {}),
+      kind,
+      ...(receiverType ? { receiverType } : {}),
+      params,
+      returnType: returnType.unwrapOrThrow(),
+      declarationSpan: { position: node.namePosition, length: node.nameLength },
+      emittedName: this.emittedNameForFunction({ name: node.name, namespace: namespaceName }),
+    };
+    return Result.success(symbol);
   }
 
-  function methodKey(typeName: string, methodName: string, isStatic: boolean): string {
-    return `${isStatic ? "static" : "instance"}:${typeName}:${methodName}`;
-  }
-
-  function methodNativeName(typeName: string, methodName: string, isStatic: boolean): string {
-    return `__ls_${isStatic ? "static" : "method"}_${sanitizeIdentifier(typeName)}_${methodName}`;
-  }
-
-  function sanitizeIdentifier(value: string): string {
-    return value.replace(/[^a-zA-Z0-9_]/g, "_");
-  }
-
-  function collectFunctionSignatures(nodes: Node[]): Result<void, TypecheckerError> {
-    for (const node of nodes) {
-      if (node.type !== "FN_DECLARATION") continue;
-
-      if (functions.has(node.name)) return err({ type: "DUPLICATE_FUNCTION", name: node.name });
-      if (structs.has(node.name)) return err({ type: "DUPLICATE_FUNCTION", name: node.name });
-      if (enums.has(node.name)) return err({ type: "DUPLICATE_FUNCTION", name: node.name });
-
-      if (STDLIB_FUNCTIONS.some((fn) => fn.nativeName === node.name)) {
-        return err({ type: "RESERVED_NATIVE_NAME", name: node.name });
-      }
-
-      const returnType = validateReturnType(node.name, node.returnType);
-      if (returnType.isErr()) return returnType;
-
-      if (node.errorType) {
-        const errorType = validateErrorType(node.name, node.errorType);
-        if (errorType.isErr()) return errorType;
-      }
-
-      if (node.optionType && isVoidType(node.optionType)) {
-        return err({
-          type: "UNSUPPORTED_RETURN_TYPE",
-          functionName: node.name,
-          returnType: `${formatType(node.returnType)} ?`,
-        });
-      }
-
-      const params = validateParams(node.name, node.params);
-      if (params.isErr()) return params;
-
-      functions.set(node.name, {
-        name: node.name,
-        qualifiedName: node.name,
-        params: node.params.map((param) => ({ name: param.name, valueType: param.valueType })),
-        returnType: node.returnType,
-        errorType: node.errorType,
-        optionType: node.optionType,
-        kind: "user",
-      });
-    }
-
-    return ok(undefined);
-  }
-
-  function validateReturnType(functionName: string, returnType: TypeReference): Result<void, TypecheckerError> {
-    if (isKnownType(returnType, knownNamedTypes)) return ok(undefined);
-
-    return err({ type: "UNSUPPORTED_RETURN_TYPE", functionName, returnType: formatType(returnType) });
-  }
-
-  function validateErrorType(functionName: string, errorType: TypeReference): Result<void, TypecheckerError> {
-    if (!isKnownType(errorType, knownNamedTypes)) {
-      return err({ type: "UNSUPPORTED_RETURN_TYPE", functionName, returnType: formatType(errorType) });
-    }
-
-    if (doesTypeImplementTrait(errorType, ERROR_TRAIT, traitImplementations)) return ok(undefined);
-
-    return err({ type: "INVALID_ERROR_TYPE", functionName, errorType: formatType(errorType) });
-  }
-
-  function validateParams(functionName: string, params: FnParam[]): Result<void, TypecheckerError> {
-    const names = new Set<string>();
-
-    for (const param of params) {
-      if (names.has(param.name)) return err({ type: "DUPLICATE_PARAMETER", functionName, parameterName: param.name });
-
-      if (!isKnownType(param.valueType, knownNamedTypes) || isVoidType(param.valueType)) {
-        return err({
-          type: "UNSUPPORTED_PARAMETER_TYPE",
-          functionName,
-          parameterName: param.name,
-          parameterType: formatType(param.valueType),
-        });
-      }
-
-      names.add(param.name);
-    }
-
-    return ok(undefined);
-  }
-
-  function validateMainFunction(): Result<void, TypecheckerError> {
-    const main = functions.get("main");
-    if (!main || main.kind !== "user") return err({ type: "MISSING_MAIN_FUNCTION" });
-
-    if (main.params.length > 0) return err({ type: "INVALID_MAIN_SIGNATURE", reason: "main must not take parameters" });
-    if (main.errorType) return err({ type: "INVALID_MAIN_SIGNATURE", reason: "main must not be fallible" });
-    if (main.optionType) return err({ type: "INVALID_MAIN_SIGNATURE", reason: "main must not be optional" });
-    if (!isTypeEqual(main.returnType, VOID_TYPE)) {
-      return err({ type: "INVALID_MAIN_SIGNATURE", reason: "main must return Void" });
-    }
-
-    return ok(undefined);
-  }
-
-  function checkStatement(
-    node: Node,
-    currentFunction: FunctionSignature | null,
-    locals: Map<string, TypeReference>,
-  ): Result<void, TypecheckerError> {
+  private checkStatement(node: Node, scope: Scope, context: FunctionContext | undefined): Result<void, TypecheckerError> {
     switch (node.type) {
-      case "PROGRAM": {
-        for (const statement of node.body) {
-          if (
-            statement.type !== "FN_DECLARATION" &&
-            statement.type !== "STRUCT_DECLARATION" &&
-            statement.type !== "ENUM_DECLARATION" &&
-            statement.type !== "IMPL_DECLARATION" &&
-            statement.type !== "IMPL_BLOCK"
-          ) {
-            return err({ type: "TOP_LEVEL_STATEMENT", got: statement.type });
-          }
+      case "TYPE_DECLARATION":
+        return Result.success(undefined);
 
-          const checked = checkStatement(statement, currentFunction, locals);
-          if (checked.isErr()) return checked;
-        }
+      case "FUNCTION_DECLARATION":
+        return this.checkFunctionDeclaration(node);
 
-        return ok(undefined);
-      }
+      case "VARIABLE_DECLARATION":
+        return this.checkVariableDeclaration(node, scope);
 
-      case "FN_DECLARATION": {
-        const signature = functions.get(node.name);
-        if (!signature) return err({ type: "UNKNOWN_FUNCTION", name: node.name });
-
-        const functionLocals = new Map<string, TypeReference>();
-        for (const param of node.params) functionLocals.set(param.name, param.valueType);
-
-        for (const statement of node.body) {
-          if (
-            statement.type === "FN_DECLARATION" ||
-            statement.type === "STRUCT_DECLARATION" ||
-            statement.type === "ENUM_DECLARATION" ||
-            statement.type === "IMPL_DECLARATION" ||
-            statement.type === "IMPL_BLOCK"
-          ) {
-            return err({ type: "TOP_LEVEL_STATEMENT", got: statement.type });
-          }
-
-          const checked = checkStatement(statement, signature, functionLocals);
-          if (checked.isErr()) return checked;
-        }
-
-        if (!isVoidType(signature.returnType) && !hasReturnStatement(node.body)) {
-          return err({ type: "MISSING_RETURN", functionName: node.name, expected: formatSignatureReturn(signature) });
-        }
-
-        return ok(undefined);
-      }
-
-      case "STRUCT_DECLARATION":
-      case "ENUM_DECLARATION":
-      case "IMPL_DECLARATION":
-        return ok(undefined);
-
-      case "IMPL_BLOCK": {
-        const typeName = formatType(node.targetType);
-        for (const method of node.methods) {
-          const signature = methods.get(methodKey(typeName, method.name, method.isStatic));
-          if (!signature) return err({ type: "UNKNOWN_METHOD", receiverType: typeName, methodName: method.name });
-
-          const methodLocals = new Map<string, TypeReference>();
-          for (const param of signature.params) {
-            if (param.valueType) methodLocals.set(param.name, param.valueType);
-          }
-
-          for (const statement of method.body) {
-            const checked = checkStatement(statement, signature, methodLocals);
-            if (checked.isErr()) return checked;
-          }
-
-          if (!isVoidType(signature.returnType) && !hasReturnStatement(method.body)) {
-            return err({
-              type: "MISSING_RETURN",
-              functionName: signature.qualifiedName,
-              expected: formatSignatureReturn(signature),
-            });
-          }
-        }
-
-        return ok(undefined);
-      }
-
-      case "RETURN_STATEMENT": {
-        if (!currentFunction) return err({ type: "RETURN_OUTSIDE_FUNCTION" });
-
-        const optionInnerType = getFunctionOptionInnerType(currentFunction);
-        if (optionInnerType) {
-          return checkOptionReturn(currentFunction, optionInnerType, node.value, locals);
-        }
-
-        const resultTypes = getFunctionResultTypes(currentFunction);
-        if (resultTypes)
-          return checkResultReturn(currentFunction, resultTypes.okType, resultTypes.errorType, node.value, locals);
-
-        const valueType = checkExpression(node.value, locals, currentFunction);
-        if (valueType.isErr()) return valueType;
-
-        if (!isTypeAssignable(currentFunction.returnType, valueType.unwrap())) {
-          return err({
-            type: "RETURN_TYPE_MISMATCH",
-            functionName: currentFunction.name,
-            expected: formatSignatureReturn(currentFunction),
-            got: formatType(valueType.unwrap()),
-          });
-        }
-
-        return ok(undefined);
-      }
-
-      case "VARIABLE_DECLARATION": {
-        if (locals.has(node.name)) return err({ type: "DUPLICATE_LOCAL", name: node.name });
-
-        const valueType = checkExpression(node.value, locals, currentFunction);
-        if (valueType.isErr()) return valueType;
-
-        locals.set(node.name, valueType.unwrap());
-        return ok(undefined);
-      }
+      case "BLOCK_STATEMENT":
+        return this.checkStatements(node.body, this.createChildScope(scope), context);
 
       case "IF_STATEMENT": {
-        const conditionType = checkExpression(node.condition, locals, currentFunction);
-        if (conditionType.isErr()) return conditionType;
+        const conditionType = this.checkExpression(node.condition, scope);
+        if (conditionType.isFailure()) return conditionType;
 
-        if (!isTypeEqual(conditionType.unwrap(), BOOLEAN_TYPE)) {
-          return err({
-            type: "INVALID_BINARY_OPERANDS",
-            operator: "if",
-            left: formatType(conditionType.unwrap()),
-            right: "Boolean",
-          });
-        }
+        const assignable = this.assertConditionAssignable("if", BOOLEAN_TYPE, conditionType.unwrapOrThrow(), this.spanForNode(node.condition));
+        if (assignable.isFailure()) return assignable;
 
-        const thenLocals = new Map(locals);
-        for (const statement of node.thenBody) {
-          const checked = checkStatement(statement, currentFunction, thenLocals);
-          if (checked.isErr()) return checked;
-        }
-
-        const elseLocals = new Map(locals);
-        for (const statement of node.elseBody ?? []) {
-          const checked = checkStatement(statement, currentFunction, elseLocals);
-          if (checked.isErr()) return checked;
-        }
-
-        return ok(undefined);
+        return this.checkStatements(node.thenBody, this.createChildScope(scope), context);
       }
 
-      case "MATCH_STATEMENT": {
-        const valueType = checkExpression(node.value, locals, currentFunction);
-        if (valueType.isErr()) return valueType;
-
-        const matchedType = valueType.unwrap();
-        if (matchedType.type === "GENERIC_TYPE" && matchedType.name === "Option" && matchedType.args.length === 1) {
-          return checkOptionMatchStatement(node.arms, matchedType.args[0] as TypeReference, locals, currentFunction);
-        }
-
-        if (matchedType.type === "NAMED_TYPE" && enums.has(matchedType.name)) {
-          return checkEnumMatchStatement(node.arms, matchedType.name, locals, currentFunction);
-        }
-
-        return err({ type: "MATCH_NON_OPTION", got: formatType(matchedType) });
-      }
+      case "RETURN_STATEMENT":
+        return this.checkReturnStatement(node, scope, context);
 
       case "EXPRESSION_STATEMENT": {
-        const valueType = checkExpression(node.value, locals, currentFunction);
-        if (valueType.isErr()) return valueType;
-
-        return ok(undefined);
+        const expression = this.checkExpression(node.value, scope);
+        if (expression.isFailure()) return expression;
+        return Result.success(undefined);
       }
-
-      default: {
-        const valueType = checkExpression(node, locals, currentFunction);
-        if (valueType.isErr()) return valueType;
-
-        return ok(undefined);
-      }
-    }
-  }
-
-  function checkExpression(
-    node: Node,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    switch (node.type) {
-      case "NUMBER_LITERAL":
-        return ok(NUMBER_TYPE);
-
-      case "STRING_LITERAL":
-        return ok(STRING_TYPE);
-
-      case "IDENTIFIER": {
-        const localType = locals.get(node.name);
-        return localType ? ok(localType) : err({ type: "UNKNOWN_IDENTIFIER", name: node.name });
-      }
-
-      case "OK_LITERAL":
-        return checkOkLiteral(node, locals, currentFunction);
-
-      case "ERR_LITERAL":
-        return checkErrLiteral(node, locals, currentFunction);
-
-      case "SOME_LITERAL":
-        return checkSomeLiteral(node, locals, currentFunction);
-
-      case "NONE_LITERAL":
-        return err({ type: "NONE_OUTSIDE_OPTION" });
-
-      case "CALL_EXPRESSION":
-        return checkCallExpression(node, locals, currentFunction);
-
-      case "STATIC_CALL_EXPRESSION":
-        return checkStaticCallExpression(node, locals, currentFunction);
-
-      case "ENUM_VARIANT_EXPRESSION":
-        return checkEnumVariantExpression(node, locals, currentFunction);
-
-      case "METHOD_CALL_EXPRESSION":
-        return checkMethodCallExpression(node, locals, currentFunction);
-
-      case "FIELD_ACCESS_EXPRESSION":
-        return checkFieldAccessExpression(node, locals, currentFunction);
-
-      case "STRUCT_LITERAL":
-        return checkStructLiteral(node, locals, currentFunction);
-
-      case "MATCH_EXPRESSION":
-        return checkMatchExpression(node, locals, currentFunction);
-
-      case "PROPAGATE_EXPRESSION":
-        return checkPropagateExpression(node, locals, currentFunction);
-
-      case "BINARY_EXPRESSION":
-        return checkBinaryExpression(node, locals, currentFunction);
 
       default:
-        return err({ type: "EXPECTED_PROGRAM", got: node.type });
+        return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
     }
   }
 
-  function checkCallExpression(
-    node: Extract<Node, { type: "CALL_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const signature = functions.get(node.callee);
-    if (!signature) return err({ type: "UNKNOWN_FUNCTION", name: node.callee });
-
-    const variadicParam = signature.params.find((param) => param.variadic);
-    if (variadicParam) {
-      const minCount = variadicParam.minCount ?? 0;
-      if (node.args.length < minCount) {
-        return err({
-          type: "ARGUMENT_COUNT_MISMATCH",
-          functionName: node.callee,
-          expected: minCount,
-          got: node.args.length,
-        });
-      }
-
-      for (const arg of node.args) {
-        const argType = checkExpression(arg, locals, currentFunction);
-        if (argType.isErr()) return argType;
-
-        const assignable = isParamAssignable(variadicParam, argType.unwrap());
-        if (assignable.isErr()) return assignable;
-
-        if (!assignable.unwrap()) {
-          return err({
-            type: "ARGUMENT_TYPE_MISMATCH",
-            functionName: node.callee,
-            parameterName: variadicParam.name,
-            expected: formatParamType(variadicParam),
-            got: formatType(argType.unwrap()),
-          });
-        }
-      }
-
-      return ok(signature.returnType);
-    }
-
-    if (signature.params.length !== node.args.length) {
-      return err({
-        type: "ARGUMENT_COUNT_MISMATCH",
-        functionName: node.callee,
-        expected: signature.params.length,
-        got: node.args.length,
-      });
-    }
-
-    for (const [index, arg] of node.args.entries()) {
-      const argType = checkExpression(arg, locals, currentFunction);
-      if (argType.isErr()) return argType;
-
-      const param = signature.params[index];
-      if (!param) {
-        return err({
-          type: "ARGUMENT_COUNT_MISMATCH",
-          functionName: node.callee,
-          expected: signature.params.length,
-          got: node.args.length,
-        });
-      }
-
-      const assignable = isParamAssignable(param, argType.unwrap());
-      if (assignable.isErr()) return assignable;
-
-      if (!assignable.unwrap()) {
-        return err({
-          type: "ARGUMENT_TYPE_MISMATCH",
-          functionName: node.callee,
-          parameterName: param.name,
-          expected: formatParamType(param),
-          got: formatType(argType.unwrap()),
-        });
-      }
-    }
-
-    if (signature.errorType) return ok(resultType(signature.returnType, signature.errorType));
-    if (signature.optionType) return ok(optionType(signature.returnType));
-
-    return ok(signature.returnType);
-  }
-
-  function checkArguments(
-    signature: Pick<FunctionSignature, "qualifiedName" | "params">,
-    args: Node[],
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
+  private checkStatements(
+    nodes: Node[],
+    scope: Scope,
+    context: FunctionContext | undefined,
   ): Result<void, TypecheckerError> {
-    if (signature.params.length !== args.length) {
-      return err({
-        type: "ARGUMENT_COUNT_MISMATCH",
-        functionName: signature.qualifiedName,
-        expected: signature.params.length,
-        got: args.length,
+    for (const node of nodes) {
+      const checked = this.checkStatement(node, scope, context);
+      if (checked.isFailure()) return checked;
+    }
+
+    return Result.success(undefined);
+  }
+
+  private checkFunctionDeclaration(node: FunctionDeclarationNode): Result<void, TypecheckerError> {
+    const symbol = this.lookupFunctionDeclaration(node);
+    if (!symbol) {
+      return Result.failure({
+        type: "UNKNOWN_FUNCTION",
+        name: node.namespace ? `${node.namespace.name}::${node.name}` : node.name,
+        kind: node.namespace ? "scoped" : "plain",
+        position: node.namePosition,
+        length: node.nameLength,
       });
     }
 
-    for (const [index, arg] of args.entries()) {
-      const argType = checkExpression(arg, locals, currentFunction);
-      if (argType.isErr()) return argType;
+    const scope = this.createRootScope();
+    for (let index = 0; index < node.parameters.length; index += 1) {
+      const parameter = node.parameters[index];
+      const parameterSymbol = symbol.params[index];
+      if (!parameter || !parameterSymbol) continue;
 
-      const param = signature.params[index];
-      if (!param?.valueType) {
-        return err({
-          type: "ARGUMENT_COUNT_MISMATCH",
-          functionName: signature.qualifiedName,
-          expected: signature.params.length,
-          got: args.length,
+      const existing = scope.bindings.get(parameter.name);
+      if (existing) {
+        return Result.failure({
+          type: "DUPLICATE_LOCAL",
+          name: parameter.name,
+          position: parameter.namePosition,
+          length: parameter.nameLength,
+          previousPosition: existing.position,
+          previousLength: existing.length,
         });
       }
 
-      if (!isTypeAssignable(param.valueType, argType.unwrap())) {
-        return err({
-          type: "ARGUMENT_TYPE_MISMATCH",
-          functionName: signature.qualifiedName,
-          parameterName: param.name,
-          expected: formatType(param.valueType),
-          got: formatType(argType.unwrap()),
-        });
-      }
+      scope.bindings.set(parameter.name, {
+        type: parameterSymbol.type,
+        position: parameter.namePosition,
+        length: parameter.nameLength,
+        ...(parameter.annotation ? { annotation: parameter.annotation } : {}),
+      });
     }
 
-    return ok(undefined);
+    return this.checkStatements(node.body, scope, { symbol });
   }
 
-  function checkOkLiteral(
-    node: Extract<Node, { type: "OK_LITERAL" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const valueType = checkExpression(node.value, locals, currentFunction);
-    if (valueType.isErr()) return valueType;
-
-    const resultTypes = currentFunction ? getFunctionResultTypes(currentFunction) : undefined;
-    if (resultTypes) return ok(resultType(valueType.unwrap(), resultTypes.errorType));
-    return err({ type: "UNKNOWN_FUNCTION", name: "Ok" });
-  }
-
-  function checkErrLiteral(
-    node: Extract<Node, { type: "ERR_LITERAL" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const valueType = checkExpression(node.value, locals, currentFunction);
-    if (valueType.isErr()) return valueType;
-
-    const resultTypes = currentFunction ? getFunctionResultTypes(currentFunction) : undefined;
-    if (resultTypes) return ok(resultType(resultTypes.okType, valueType.unwrap()));
-    return err({ type: "UNKNOWN_FUNCTION", name: "Err" });
-  }
-
-  function checkSomeLiteral(
-    node: Extract<Node, { type: "SOME_LITERAL" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const valueType = checkExpression(node.value, locals, currentFunction);
-    if (valueType.isErr()) return valueType;
-
-    return ok(optionType(valueType.unwrap()));
-  }
-
-  function checkStaticCallExpression(
-    node: Extract<Node, { type: "STATIC_CALL_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const enumVariants = enums.get(node.namespace);
-    const enumVariant = enumVariants?.find((variant) => variant.name === node.member);
-    if (enumVariants && enumVariant) {
-      const checked = checkEnumVariantArgs(node.namespace, enumVariant, node.args, locals, currentFunction);
-      if (checked.isErr()) return checked;
-
-      node.nativeName = "__enum";
-      return ok({ type: "NAMED_TYPE", name: node.namespace });
+  private lookupFunctionDeclaration(node: FunctionDeclarationNode): FunctionSymbol | undefined {
+    if (node.namespace && node.parameters[0]?.name === "self" && !node.parameters[0]?.annotation) {
+      return this.lookupFunctionSymbol(this.methodsByReceiver.get(node.namespace.name)?.get(node.name));
     }
-    const signature = methods.get(methodKey(node.namespace, node.member, true));
-    if (!signature) {
-      if (enumVariants)
-        return err({ type: "UNKNOWN_ENUM_VARIANT", enumName: node.namespace, variantName: node.member });
-      return err({ type: "UNKNOWN_STATIC_MEMBER", namespace: node.namespace, memberName: node.member });
-    }
-
-    const checkedArgs = checkArguments(signature, node.args, locals, currentFunction);
-    if (checkedArgs.isErr()) return checkedArgs;
-
-    node.nativeName = methodNativeName(node.namespace, node.member, true);
-    if (signature.errorType) return ok(resultType(signature.returnType, signature.errorType));
-    if (signature.optionType) return ok(optionType(signature.returnType));
-    return ok(signature.returnType);
+    return this.lookupFunctionSymbol(this.functionsByKey.get(this.keyForFunctionDeclaration(node)));
   }
 
-  function checkEnumVariantExpression(
-    node: Extract<Node, { type: "ENUM_VARIANT_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const variants = enums.get(node.enumName);
-    const variant = variants?.find((item) => item.name === node.variant);
-    if (!variants || !variant)
-      return err({ type: "UNKNOWN_ENUM_VARIANT", enumName: node.enumName, variantName: node.variant });
-
-    const args = node.value ? [node.value] : [];
-    const checked = checkEnumVariantArgs(node.enumName, variant, args, locals, currentFunction);
-    if (checked.isErr()) return checked;
-
-    return ok({ type: "NAMED_TYPE", name: node.enumName });
+  private keyForFunctionDeclaration(node: FunctionDeclarationNode): string {
+    return node.namespace ? `${node.namespace.name}::${node.name}` : node.name;
   }
 
-  function checkEnumVariantArgs(
-    enumName: string,
-    variant: EnumVariant,
-    args: Node[],
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
+  private checkReturnStatement(
+    node: Extract<Node, { type: "RETURN_STATEMENT" }>,
+    scope: Scope,
+    context: FunctionContext | undefined,
   ): Result<void, TypecheckerError> {
-    const expectedCount = variant.payloadType ? 1 : 0;
-    if (args.length !== expectedCount) {
-      return err({
-        type: "ARGUMENT_COUNT_MISMATCH",
-        functionName: `${enumName}::${variant.name}`,
-        expected: expectedCount,
-        got: args.length,
+    if (!context) return Result.failure({ type: "RETURN_OUTSIDE_FUNCTION", position: node.position, length: node.length });
+
+    if (!node.value) {
+      if (this.isSameType(context.symbol.returnType, VOID_TYPE)) return Result.success(undefined);
+      return Result.failure({
+        type: "MISSING_RETURN_VALUE",
+        functionName: context.symbol.displayName,
+        expected: this.formatType(context.symbol.returnType),
+        position: node.position,
+        length: node.length,
+        declarationPosition: context.symbol.declarationSpan.position,
+        declarationLength: context.symbol.declarationSpan.length,
       });
     }
 
-    if (!variant.payloadType) return ok(undefined);
+    if (this.isSameType(context.symbol.returnType, VOID_TYPE)) {
+      return Result.failure({
+        type: "UNEXPECTED_RETURN_VALUE",
+        functionName: context.symbol.displayName,
+        expected: this.formatType(context.symbol.returnType),
+        position: node.position,
+        length: node.length,
+        declarationPosition: context.symbol.declarationSpan.position,
+        declarationLength: context.symbol.declarationSpan.length,
+      });
+    }
 
-    const valueType = checkExpression(args[0] as Node, locals, currentFunction);
-    if (valueType.isErr()) return valueType;
+    const valueType = this.checkExpression(node.value, scope);
+    if (valueType.isFailure()) return valueType;
 
-    if (isTypeAssignable(variant.payloadType, valueType.unwrap())) return ok(undefined);
+    return this.assertReturnAssignable(context.symbol, valueType.unwrapOrThrow(), this.spanForNode(node.value));
+  }
 
-    return err({
-      type: "ARGUMENT_TYPE_MISMATCH",
-      functionName: `${enumName}::${variant.name}`,
-      parameterName: "value",
-      expected: formatType(variant.payloadType),
-      got: formatType(valueType.unwrap()),
+  private checkVariableDeclaration(node: VariableDeclarationNode, scope: Scope): Result<void, TypecheckerError> {
+    const existing = scope.bindings.get(node.name);
+    if (existing) {
+      return Result.failure({
+        type: "DUPLICATE_LOCAL",
+        name: node.name,
+        position: node.namePosition,
+        length: node.nameLength,
+        previousPosition: existing.position,
+        previousLength: existing.length,
+      });
+    }
+
+    const valueType = this.checkExpression(node.value, scope);
+    if (valueType.isFailure()) return valueType;
+
+    let declaredType: LumeType | undefined;
+    if (node.annotation) {
+      const resolvedType = this.resolveTypeAnnotation(node.annotation);
+      if (resolvedType.isFailure()) return resolvedType;
+      declaredType = resolvedType.unwrapOrThrow();
+
+      const assignable = this.assertVariableAssignable(
+        node.name,
+        declaredType,
+        valueType.unwrapOrThrow(),
+        this.spanForNode(node.value),
+        { position: node.annotation.position, length: node.annotation.length },
+      );
+      if (assignable.isFailure()) return assignable;
+    }
+
+    scope.bindings.set(node.name, {
+      type: declaredType ?? valueType.unwrapOrThrow(),
+      position: node.namePosition,
+      length: node.nameLength,
+      ...(node.annotation ? { annotation: node.annotation } : {}),
     });
+
+    return Result.success(undefined);
   }
 
-  function checkMethodCallExpression(
-    node: Extract<Node, { type: "METHOD_CALL_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const receiverType = checkExpression(node.receiver, locals, currentFunction);
-    if (receiverType.isErr()) return receiverType;
+  private checkExpression(node: Node, scope: Scope): Result<LumeType, TypecheckerError> {
+    switch (node.type) {
+      case "NUMBER_LITERAL":
+        return Result.success(NUMBER_TYPE);
 
-    const receiver = receiverType.unwrap();
-    if (receiver.type === "NAMED_TYPE") {
-      const signature = methods.get(methodKey(receiver.name, node.method, false));
-      if (signature) {
-        const checkedArgs = checkArguments(
-          { ...signature, params: signature.params.slice(1) },
-          node.args,
-          locals,
-          currentFunction,
-        );
-        if (checkedArgs.isErr()) return checkedArgs;
+      case "STRING_LITERAL":
+        return Result.success(STRING_TYPE);
 
-        node.nativeName = methodNativeName(receiver.name, node.method, false);
-        if (signature.errorType) return ok(resultType(signature.returnType, signature.errorType));
-        if (signature.optionType) return ok(optionType(signature.returnType));
-        return ok(signature.returnType);
+      case "BOOLEAN_LITERAL":
+        return Result.success(BOOLEAN_TYPE);
+
+      case "IDENTIFIER": {
+        const local = this.lookupBinding(scope, node.name);
+        return local.isSome()
+          ? Result.success(local.value.type)
+          : Result.failure({ type: "UNKNOWN_IDENTIFIER", name: node.name, position: node.position, length: node.length });
       }
+
+      case "UNARY_EXPRESSION": {
+        const valueType = this.checkExpression(node.value, scope);
+        if (valueType.isFailure()) return valueType;
+
+        const assignable = this.assertOperatorAssignable(node.operator, "operand", BOOLEAN_TYPE, valueType.unwrapOrThrow(), this.spanForNode(node.value));
+        if (assignable.isFailure()) return assignable;
+
+        return Result.success(BOOLEAN_TYPE);
+      }
+
+      case "BINARY_EXPRESSION":
+        return this.checkBinaryExpression(node, scope);
+
+      case "CALL_EXPRESSION":
+        return this.checkCallExpression(node, scope);
+
+      case "MEMBER_ACCESS_EXPRESSION":
+        return this.checkMemberAccessExpression(node, scope);
+
+      case "STRUCT_LITERAL_EXPRESSION":
+        return this.checkStructLiteralExpression(node, scope);
+
+      case "SCOPED_ACCESS_EXPRESSION":
+        return Result.failure({ type: "INVALID_CALL_TARGET", ...this.spanForNode(node) });
+
+      default:
+        return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
+    }
+  }
+
+  private checkBinaryExpression(node: BinaryExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const leftType = this.checkExpression(node.left, scope);
+    if (leftType.isFailure()) return leftType;
+
+    const rightType = this.checkExpression(node.right, scope);
+    if (rightType.isFailure()) return rightType;
+
+    if (this.isNumericOperator(node.operator)) {
+      const leftAssignable = this.assertOperatorAssignable(node.operator, "left", NUMBER_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+      if (leftAssignable.isFailure()) return leftAssignable;
+
+      const rightAssignable = this.assertOperatorAssignable(node.operator, "right", NUMBER_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      if (rightAssignable.isFailure()) return rightAssignable;
+
+      return Result.success(NUMBER_TYPE);
     }
 
-    const method = getStdlibMethod(receiverType.unwrap(), node.method);
-    if (!method) {
-      return err({
-        type: "UNKNOWN_METHOD",
-        receiverType: formatType(receiverType.unwrap()),
-        methodName: node.method,
+    if (this.isLogicalOperator(node.operator)) {
+      const leftAssignable = this.assertOperatorAssignable(node.operator, "left", BOOLEAN_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+      if (leftAssignable.isFailure()) return leftAssignable;
+
+      const rightAssignable = this.assertOperatorAssignable(node.operator, "right", BOOLEAN_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      if (rightAssignable.isFailure()) return rightAssignable;
+
+      return Result.success(BOOLEAN_TYPE);
+    }
+
+    if (this.isComparisonOperator(node.operator)) {
+      const sameType = this.assertOperatorAssignable(node.operator, "right", leftType.unwrapOrThrow(), rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      if (sameType.isFailure()) return sameType;
+
+      return Result.success(BOOLEAN_TYPE);
+    }
+
+    return Result.failure({ type: "EXPECTED_PROGRAM", got: node.type });
+  }
+
+  private checkCallExpression(node: CallExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const target = this.resolveCallable(node.callee, scope);
+    if (target.isFailure()) return target;
+    const resolved = target.unwrapOrThrow();
+
+    let args = node.args;
+    if (resolved.symbol.kind === "method") {
+      args = [resolved.receiver, ...node.args].filter((arg): arg is Node => arg !== undefined);
+    }
+
+    if (args.length !== resolved.symbol.params.length) {
+      return Result.failure({
+        type: "WRONG_ARGUMENT_COUNT",
+        name: resolved.symbol.displayName,
+        expected: resolved.symbol.params.length,
+        got: args.length,
+        position: node.position,
+        length: node.length,
+        declarationPosition: resolved.symbol.declarationSpan.position,
+        declarationLength: resolved.symbol.declarationSpan.length,
       });
     }
 
-    const genericMethod = resolveGenericMethod(receiverType.unwrap(), node.method);
-    if (genericMethod) {
-      if (node.args.length !== genericMethod.params.length) {
-        return err({
-          type: "ARGUMENT_COUNT_MISMATCH",
-          functionName: method.qualifiedName,
-          expected: genericMethod.params.length,
-          got: node.args.length,
-        });
-      }
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index];
+      const expected = resolved.symbol.params[index];
+      if (!arg || !expected) continue;
 
-      for (const [index, arg] of node.args.entries()) {
-        const argType = checkExpression(arg, locals, currentFunction);
-        if (argType.isErr()) return argType;
-
-        const expected = genericMethod.params[index] as TypeReference;
-        if (!isTypeAssignable(expected, argType.unwrap())) {
-          return err({
-            type: "ARGUMENT_TYPE_MISMATCH",
-            functionName: method.qualifiedName,
-            parameterName: `arg${index + 1}`,
-            expected: formatType(expected),
-            got: formatType(argType.unwrap()),
-          });
-        }
-      }
-
-      node.nativeName = method.nativeName;
-      return ok(genericMethod.returnType);
+      const actual = this.checkExpression(arg, scope);
+      if (actual.isFailure()) return actual;
+      const assignable = this.assertArgumentAssignable(resolved.symbol, index, expected, actual.unwrapOrThrow(), this.spanForNode(arg));
+      if (assignable.isFailure()) return assignable;
     }
 
-    if (method.params.length !== node.args.length) {
-      return err({
-        type: "ARGUMENT_COUNT_MISMATCH",
-        functionName: method.qualifiedName,
-        expected: method.params.length,
-        got: node.args.length,
+    if (resolved.symbol.kind === "method") {
+      node.resolution = { functionId: resolved.symbol.id, type: "METHOD", emittedName: resolved.symbol.emittedName };
+    } else if (resolved.symbol.kind === "scoped") {
+      node.resolution = { functionId: resolved.symbol.id, type: "SCOPED", emittedName: resolved.symbol.emittedName };
+    } else {
+      node.resolution = { functionId: resolved.symbol.id, type: "PLAIN", emittedName: resolved.symbol.emittedName };
+    }
+
+    return Result.success(resolved.symbol.returnType);
+  }
+
+  private resolveCallable(callee: Node, scope: Scope): Result<ResolvedCall, TypecheckerError> {
+    if (callee.type === "IDENTIFIER") {
+      const symbol = this.lookupFunctionSymbol(this.functionsByKey.get(callee.name));
+      if (symbol) return Result.success({ symbol });
+      return Result.failure({ type: "UNKNOWN_FUNCTION", name: callee.name, kind: "plain", position: callee.position, length: callee.length });
+    }
+
+    if (callee.type === "SCOPED_ACCESS_EXPRESSION") {
+      const key = this.scopedAccessKey(callee);
+      if (!key) return Result.failure({ type: "INVALID_CALL_TARGET", ...this.spanForNode(callee) });
+
+      const symbol = this.lookupFunctionSymbol(this.functionsByKey.get(key.name));
+      if (symbol) return Result.success({ symbol });
+
+      return Result.failure({
+        type: "UNKNOWN_FUNCTION",
+        name: key.name,
+        kind: "scoped",
+        position: callee.memberPosition,
+        length: callee.memberLength,
       });
     }
 
-    for (const [index, arg] of node.args.entries()) {
-      const argType = checkExpression(arg, locals, currentFunction);
-      if (argType.isErr()) return argType;
+    if (callee.type === "MEMBER_ACCESS_EXPRESSION") {
+      const receiverType = this.checkExpression(callee.object, scope);
+      if (receiverType.isFailure()) return receiverType;
 
-      const param = method.params[index];
-      if (!param) {
-        return err({
-          type: "ARGUMENT_COUNT_MISMATCH",
-          functionName: method.qualifiedName,
-          expected: method.params.length,
-          got: node.args.length,
+      const receiver = receiverType.unwrapOrThrow();
+      if (receiver.kind !== "named") {
+        return Result.failure({
+          type: "INVALID_RECEIVER",
+          receiver: this.formatType(receiver),
+          position: callee.memberPosition,
+          length: callee.memberLength,
         });
       }
 
-      const assignable = isParamAssignable(param, argType.unwrap());
-      if (assignable.isErr()) return assignable;
+      const typeName = receiver.name;
+      const method = this.lookupFunctionSymbol(this.methodsByReceiver.get(typeName)?.get(callee.member));
+      if (method) return Result.success({ symbol: method, receiver: callee.object });
 
-      if (!assignable.unwrap()) {
-        return err({
-          type: "ARGUMENT_TYPE_MISMATCH",
-          functionName: method.qualifiedName,
-          parameterName: param.name,
-          expected: formatParamType(param),
-          got: formatType(argType.unwrap()),
-        });
-      }
+      return Result.failure({
+        type: "UNKNOWN_FUNCTION",
+        name: `${typeName}.${callee.member}`,
+        kind: "method",
+        receiver: typeName,
+        position: callee.memberPosition,
+        length: callee.memberLength,
+      });
     }
 
-    node.nativeName = method.nativeName;
-    return ok(method.returnType);
+    return Result.failure({ type: "INVALID_CALL_TARGET", ...this.spanForNode(callee) });
   }
 
-  function resolveGenericMethod(
-    receiverType: TypeReference,
-    methodName: string,
-  ): { returnType: TypeReference; params: TypeReference[] } | undefined {
-    if (receiverType.type !== "GENERIC_TYPE") return undefined;
-
-    if (receiverType.name === "Option" && receiverType.args.length === 1) {
-      const innerType = receiverType.args[0] as TypeReference;
-      if (methodName === "unwrap") return { returnType: innerType, params: [] };
-      if (methodName === "unwrap_or") return { returnType: innerType, params: [innerType] };
-    }
-
-    if (receiverType.name === "Result" && receiverType.args.length === 2) {
-      const okType = receiverType.args[0] as TypeReference;
-      if (methodName === "unwrap") return { returnType: okType, params: [] };
-      if (methodName === "unwrap_or") return { returnType: okType, params: [okType] };
-    }
-
-    return undefined;
+  private scopedAccessKey(node: ScopedAccessExpressionNode): { name: string } | undefined {
+    if (node.object.type !== "IDENTIFIER") return undefined;
+    return { name: `${node.object.name}::${node.member}` };
   }
 
-  function checkFieldAccessExpression(
-    node: Extract<Node, { type: "FIELD_ACCESS_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const receiverType = checkExpression(node.receiver, locals, currentFunction);
-    if (receiverType.isErr()) return receiverType;
-
-    const receiver = receiverType.unwrap();
-    if (receiver.type !== "NAMED_TYPE") {
-      return err({ type: "UNKNOWN_FIELD", structName: formatType(receiver), fieldName: node.field });
-    }
-
-    const fields = structs.get(receiver.name);
-    if (!fields) return err({ type: "UNKNOWN_STRUCT", name: receiver.name });
-
-    const field = fields.find((item) => item.name === node.field);
-    if (!field) return err({ type: "UNKNOWN_FIELD", structName: receiver.name, fieldName: node.field });
-
-    return ok(field.valueType);
+  private lookupFunctionSymbol(id: FunctionId | undefined): FunctionSymbol | undefined {
+    if (!id) return undefined;
+    return this.functionSymbols.get(id);
   }
 
-  function checkStructLiteral(
-    node: Extract<Node, { type: "STRUCT_LITERAL" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const fields = structs.get(node.name);
-    if (!fields) return err({ type: "UNKNOWN_STRUCT", name: node.name });
+  private createFunctionId(): FunctionId {
+    const id: FunctionId = `fn:${this.nextFunctionId}`;
+    this.nextFunctionId += 1;
+    return id;
+  }
 
-    const literalFields = new Map<string, Node>();
+  private emittedNameForFunction(functionName: { name: string; namespace?: string }): string {
+    return functionName.namespace ? `${functionName.namespace}$${functionName.name}` : functionName.name;
+  }
+
+  private checkMemberAccessExpression(node: MemberAccessExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const receiverType = this.checkExpression(node.object, scope);
+    if (receiverType.isFailure()) return receiverType;
+
+    const receiver = receiverType.unwrapOrThrow();
+    if (receiver.kind !== "named") {
+      return Result.failure({
+        type: "INVALID_RECEIVER",
+        receiver: this.formatType(receiver),
+        position: node.memberPosition,
+        length: node.memberLength,
+      });
+    }
+
+    const fields = this.fieldsByType.get(receiver.name);
+    if (!fields) {
+      return Result.failure({
+        type: "INVALID_RECEIVER",
+        receiver: this.formatType(receiver),
+        position: node.memberPosition,
+        length: node.memberLength,
+      });
+    }
+
+    const field = fields.get(node.member);
+    if (!field) {
+      return Result.failure({
+        type: "UNKNOWN_FIELD",
+        field: node.member,
+        receiver: receiver.name,
+        position: node.memberPosition,
+        length: node.memberLength,
+      });
+    }
+
+    return Result.success(field.type);
+  }
+
+  private checkStructLiteralExpression(node: StructLiteralExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+    const type = this.types.get(node.typeName);
+    if (!type || type.builtin) {
+      return Result.failure({
+        type: "UNKNOWN_TYPE",
+        name: node.typeName,
+        position: node.typeNamePosition,
+        length: node.typeNameLength,
+      });
+    }
+
+    const declaredFields = this.fieldsByType.get(node.typeName) ?? new Map<string, FieldSymbol>();
+    const seen = new Set<string>();
     for (const field of node.fields) {
-      if (literalFields.has(field.name)) {
-        return err({ type: "DUPLICATE_STRUCT_LITERAL_FIELD", structName: node.name, fieldName: field.name });
-      }
-
-      literalFields.set(field.name, field.value);
-    }
-
-    for (const field of fields) {
-      const value = literalFields.get(field.name);
-      if (!value) return err({ type: "MISSING_STRUCT_LITERAL_FIELD", structName: node.name, fieldName: field.name });
-
-      const valueType = checkExpression(value, locals, currentFunction);
-      if (valueType.isErr()) return valueType;
-
-      if (!isTypeAssignable(field.valueType, valueType.unwrap())) {
-        return err({
-          type: "STRUCT_LITERAL_FIELD_TYPE_MISMATCH",
-          structName: node.name,
-          fieldName: field.name,
-          expected: formatType(field.valueType),
-          got: formatType(valueType.unwrap()),
+      if (seen.has(field.name)) {
+        return Result.failure({
+          type: "DUPLICATE_STRUCT_FIELD",
+          name: field.name,
+          position: field.namePosition,
+          length: field.nameLength,
         });
       }
-    }
+      seen.add(field.name);
 
-    for (const field of literalFields.keys()) {
-      if (!fields.some((item) => item.name === field)) {
-        return err({ type: "EXTRA_STRUCT_LITERAL_FIELD", structName: node.name, fieldName: field });
+      const declaredField = declaredFields.get(field.name);
+      if (!declaredField) {
+        return Result.failure({
+          type: "UNKNOWN_FIELD",
+          field: field.name,
+          receiver: node.typeName,
+          position: field.namePosition,
+          length: field.nameLength,
+        });
       }
+
+      const valueType = this.checkExpression(field.value, scope);
+      if (valueType.isFailure()) return valueType;
+      const assignable = this.assertFieldAssignable(node.typeName, field.name, declaredField, valueType.unwrapOrThrow(), this.spanForNode(field.value));
+      if (assignable.isFailure()) return assignable;
     }
 
-    return ok({ type: "NAMED_TYPE", name: node.name });
-  }
-
-  function checkPropagateExpression(
-    node: Extract<Node, { type: "PROPAGATE_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    if (!currentFunction?.errorType) return err({ type: "PROPAGATE_OUTSIDE_FALLIBLE_FUNCTION" });
-
-    const valueType = checkExpression(node.value, locals, currentFunction);
-    if (valueType.isErr()) return valueType;
-
-    const result = valueType.unwrap();
-    if (result.type !== "GENERIC_TYPE" || result.name !== "Result" || result.args.length !== 2) {
-      return err({ type: "PROPAGATE_NON_RESULT", got: formatType(result) });
-    }
-
-    const okType = result.args[0] as TypeReference;
-    const errorType = result.args[1] as TypeReference;
-
-    if (!isTypeEqual(errorType, currentFunction.errorType)) {
-      return err({
-        type: "PROPAGATE_ERROR_TYPE_MISMATCH",
-        expected: formatType(currentFunction.errorType),
-        got: formatType(errorType),
+    for (const [fieldName, field] of declaredFields) {
+      if (seen.has(fieldName)) continue;
+      return Result.failure({
+        type: "MISSING_STRUCT_FIELD",
+        name: fieldName,
+        structName: node.typeName,
+        position: node.typeNamePosition,
+        length: node.typeNameLength,
+        declarationPosition: field.position,
+        declarationLength: field.length,
       });
     }
 
-    return ok(okType);
+    return Result.success(type.type);
   }
 
-  function checkMatchExpression(
-    node: Extract<Node, { type: "MATCH_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const valueType = checkExpression(node.value, locals, currentFunction);
-    if (valueType.isErr()) return valueType;
-
-    const matchedType = valueType.unwrap();
-    if (matchedType.type === "GENERIC_TYPE" && matchedType.name === "Option" && matchedType.args.length === 1) {
-      return checkOptionMatchExpression(node.arms, matchedType.args[0] as TypeReference, locals, currentFunction);
-    }
-
-    if (matchedType.type === "NAMED_TYPE" && enums.has(matchedType.name)) {
-      return checkEnumMatchExpression(node.arms, matchedType.name, locals, currentFunction);
-    }
-
-    return err({ type: "MATCH_NON_OPTION", got: formatType(matchedType) });
+  private createRootScope(): Scope {
+    return { bindings: new Map(), parent: Option.none() };
   }
 
-  function checkOptionMatchStatement(
-    arms: Extract<Node, { type: "MATCH_STATEMENT" }>["arms"],
-    innerType: TypeReference,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<void, TypecheckerError> {
-    let hasNoneArm = false;
-    let hasBindingArm = false;
-
-    for (const arm of arms) {
-      const armLocals = new Map(locals);
-
-      if (arm.pattern.type === "NONE_PATTERN") {
-        if (hasNoneArm) return err({ type: "DUPLICATE_MATCH_ARM", pattern: "None" });
-        hasNoneArm = true;
-      } else if (arm.pattern.type === "BINDING_PATTERN") {
-        if (hasBindingArm) return err({ type: "DUPLICATE_MATCH_ARM", pattern: "binding" });
-        hasBindingArm = true;
-        armLocals.set(arm.pattern.name, innerType);
-      } else {
-        return err({ type: "MATCH_NON_OPTION", got: arm.pattern.variant });
-      }
-
-      for (const statement of arm.body) {
-        const checked = checkStatement(statement, currentFunction, armLocals);
-        if (checked.isErr()) return checked;
-      }
-    }
-
-    if (!hasNoneArm) return err({ type: "MISSING_MATCH_ARM", pattern: "None" });
-    if (!hasBindingArm) return err({ type: "MISSING_MATCH_ARM", pattern: "binding" });
-
-    return ok(undefined);
+  private createChildScope(parent: Scope): Scope {
+    return { bindings: new Map(), parent: Option.some(parent) };
   }
 
-  function checkOptionMatchExpression(
-    arms: Extract<Node, { type: "MATCH_EXPRESSION" }>["arms"],
-    innerType: TypeReference,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    let hasNoneArm = false;
-    let hasBindingArm = false;
-    let resultType: TypeReference | undefined;
+  private lookupBinding(scope: Scope, name: string): Option<LocalBinding> {
+    const binding = Option.fromNullable(scope.bindings.get(name));
+    if (binding.isSome()) return binding;
 
-    for (const arm of arms) {
-      const armLocals = new Map(locals);
-
-      if (arm.pattern.type === "NONE_PATTERN") {
-        if (hasNoneArm) return err({ type: "DUPLICATE_MATCH_ARM", pattern: "None" });
-        hasNoneArm = true;
-      } else if (arm.pattern.type === "BINDING_PATTERN") {
-        if (hasBindingArm) return err({ type: "DUPLICATE_MATCH_ARM", pattern: "binding" });
-        hasBindingArm = true;
-        armLocals.set(arm.pattern.name, innerType);
-      } else {
-        return err({ type: "MATCH_NON_OPTION", got: arm.pattern.variant });
-      }
-
-      const armType = checkExpression(arm.value, armLocals, currentFunction);
-      if (armType.isErr()) return armType;
-
-      if (!resultType) {
-        resultType = armType.unwrap();
-        continue;
-      }
-
-      if (!isTypeEqual(resultType, armType.unwrap())) {
-        return err({
-          type: "RETURN_TYPE_MISMATCH",
-          functionName: "match",
-          expected: formatType(resultType),
-          got: formatType(armType.unwrap()),
-        });
-      }
-    }
-
-    if (!hasNoneArm) return err({ type: "MISSING_MATCH_ARM", pattern: "None" });
-    if (!hasBindingArm) return err({ type: "MISSING_MATCH_ARM", pattern: "binding" });
-    if (!resultType) return err({ type: "MISSING_MATCH_ARM", pattern: "binding" });
-
-    return ok(resultType);
+    return scope.parent.flatMapValue((parent) => this.lookupBinding(parent, name));
   }
 
-  function checkEnumMatchStatement(
-    arms: Extract<Node, { type: "MATCH_STATEMENT" }>["arms"],
-    enumName: string,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<void, TypecheckerError> {
-    const variants = enums.get(enumName) ?? [];
-    const seen = new Set<string>();
+  private resolveTypeAnnotation(annotation: TypeAnnotation): Result<LumeType, TypecheckerError> {
+    const type = this.types.get(annotation.name);
+    if (type) return Result.success(type.type);
 
-    for (const arm of arms) {
-      if (arm.pattern.type !== "ENUM_VARIANT_PATTERN") return err({ type: "MATCH_NON_ENUM", got: enumName });
-
-      const pattern = arm.pattern;
-      const variant = variants.find((item) => item.name === pattern.variant);
-      if (!variant) return err({ type: "UNKNOWN_ENUM_VARIANT", enumName, variantName: pattern.variant });
-      if (seen.has(variant.name)) return err({ type: "DUPLICATE_MATCH_ARM", pattern: variant.name });
-      seen.add(variant.name);
-
-      const armLocals = new Map(locals);
-      const payload = validateEnumPattern(enumName, variant, pattern.binding);
-      if (payload.isErr()) return payload;
-      if (variant.payloadType && pattern.binding) armLocals.set(pattern.binding, variant.payloadType);
-
-      for (const statement of arm.body) {
-        const checked = checkStatement(statement, currentFunction, armLocals);
-        if (checked.isErr()) return checked;
-      }
-    }
-
-    for (const variant of variants) {
-      if (!seen.has(variant.name)) return err({ type: "MISSING_MATCH_ARM", pattern: variant.name });
-    }
-
-    return ok(undefined);
-  }
-
-  function checkEnumMatchExpression(
-    arms: Extract<Node, { type: "MATCH_EXPRESSION" }>["arms"],
-    enumName: string,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const variants = enums.get(enumName) ?? [];
-    const seen = new Set<string>();
-    let resultType: TypeReference | undefined;
-
-    for (const arm of arms) {
-      if (arm.pattern.type !== "ENUM_VARIANT_PATTERN") return err({ type: "MATCH_NON_ENUM", got: enumName });
-
-      const pattern = arm.pattern;
-      const variant = variants.find((item) => item.name === pattern.variant);
-      if (!variant) return err({ type: "UNKNOWN_ENUM_VARIANT", enumName, variantName: pattern.variant });
-      if (seen.has(variant.name)) return err({ type: "DUPLICATE_MATCH_ARM", pattern: variant.name });
-      seen.add(variant.name);
-
-      const armLocals = new Map(locals);
-      const payload = validateEnumPattern(enumName, variant, pattern.binding);
-      if (payload.isErr()) return payload;
-      if (variant.payloadType && pattern.binding) armLocals.set(pattern.binding, variant.payloadType);
-
-      const armType = checkExpression(arm.value, armLocals, currentFunction);
-      if (armType.isErr()) return armType;
-
-      if (!resultType) {
-        resultType = armType.unwrap();
-        continue;
-      }
-
-      if (!isTypeEqual(resultType, armType.unwrap())) {
-        return err({
-          type: "RETURN_TYPE_MISMATCH",
-          functionName: "match",
-          expected: formatType(resultType),
-          got: formatType(armType.unwrap()),
-        });
-      }
-    }
-
-    for (const variant of variants) {
-      if (!seen.has(variant.name)) return err({ type: "MISSING_MATCH_ARM", pattern: variant.name });
-    }
-
-    if (!resultType) return err({ type: "MISSING_MATCH_ARM", pattern: enumName });
-    return ok(resultType);
-  }
-
-  function validateEnumPattern(
-    enumName: string,
-    variant: EnumVariant,
-    binding: string | undefined,
-  ): Result<void, TypecheckerError> {
-    if (variant.payloadType && !binding) {
-      return err({ type: "ARGUMENT_COUNT_MISMATCH", functionName: `${enumName}.${variant.name}`, expected: 1, got: 0 });
-    }
-
-    if (!variant.payloadType && binding) {
-      return err({ type: "ARGUMENT_COUNT_MISMATCH", functionName: `${enumName}.${variant.name}`, expected: 0, got: 1 });
-    }
-
-    return ok(undefined);
-  }
-
-  function isParamAssignable(
-    param: FunctionSignature["params"][number],
-    actual: TypeReference,
-  ): Result<boolean, TypecheckerError> {
-    if (param.trait) return ok(doesTypeImplementTrait(actual, param.trait, traitImplementations));
-    if (param.valueType) return ok(isTypeAssignable(param.valueType, actual));
-
-    return err({
-      type: "INVALID_FUNCTION_SIGNATURE",
-      functionName: "<internal>",
-      parameterName: param.name,
+    return Result.failure({
+      type: "UNKNOWN_TYPE",
+      name: annotation.name,
+      position: annotation.position,
+      length: annotation.length,
     });
   }
 
-  function formatParamType(param: FunctionSignature["params"][number]): string {
-    if (param.trait) return param.trait.qualifiedName;
-    if (param.valueType) return formatType(param.valueType);
+  private resolveReturnType(returnType: ReturnType): Result<LumeType, TypecheckerError> {
+    const inner = this.resolveTypeAnnotation(returnType.inner);
+    if (inner.isFailure()) return inner;
 
-    return "<invalid>";
+    switch (returnType.kind) {
+      case "Plain":
+        return inner;
+
+      case "Option":
+        return Result.success({ kind: "option", inner: inner.unwrapOrThrow() });
+
+      case "Result": {
+        const error = this.resolveTypeAnnotation(returnType.error);
+        if (error.isFailure()) return error;
+
+        return Result.success({
+          kind: "result",
+          inner: inner.unwrapOrThrow(),
+          error: error.unwrapOrThrow(),
+        });
+      }
+    }
   }
 
-  function checkBinaryExpression(
-    node: Extract<Node, { type: "BINARY_EXPRESSION" }>,
-    locals: Map<string, TypeReference>,
-    currentFunction: FunctionSignature | null,
-  ): Result<TypeReference, TypecheckerError> {
-    const left = checkExpression(node.left, locals, currentFunction);
-    if (left.isErr()) return left;
+  private assertReturnAssignable(
+    symbol: FunctionSymbol,
+    actual: LumeType,
+    span: { position: number; length: number },
+  ): Result<void, TypecheckerError> {
+    if (this.isSameType(symbol.returnType, actual)) return Result.success(undefined);
 
-    const right = checkExpression(node.right, locals, currentFunction);
-    if (right.isErr()) return right;
-
-    const leftType = left.unwrap();
-    const rightType = right.unwrap();
-
-    if (node.operator === "+" && isTypeEqual(leftType, STRING_TYPE) && isTypeEqual(rightType, STRING_TYPE))
-      return ok(STRING_TYPE);
-    if (node.operator === "+" && isTypeEqual(leftType, NUMBER_TYPE) && isTypeEqual(rightType, NUMBER_TYPE))
-      return ok(NUMBER_TYPE);
-
-    if (NUMBER_OPERATORS.has(node.operator)) {
-      if (isTypeEqual(leftType, NUMBER_TYPE) && isTypeEqual(rightType, NUMBER_TYPE)) return ok(NUMBER_TYPE);
-      return invalidOperands(node.operator, leftType, rightType);
-    }
-
-    if (COMPARISON_OPERATORS.has(node.operator)) {
-      if (isTypeEqual(leftType, rightType)) return ok(BOOLEAN_TYPE);
-      return invalidOperands(node.operator, leftType, rightType);
-    }
-
-    if (BOOLEAN_OPERATORS.has(node.operator)) {
-      if (isTypeEqual(leftType, BOOLEAN_TYPE) && isTypeEqual(rightType, BOOLEAN_TYPE)) return ok(BOOLEAN_TYPE);
-      return invalidOperands(node.operator, leftType, rightType);
-    }
-
-    return invalidOperands(node.operator, leftType, rightType);
+    return Result.failure({
+      type: "RETURN_TYPE_MISMATCH",
+      functionName: symbol.displayName,
+      expected: this.formatType(symbol.returnType),
+      got: this.formatType(actual),
+      position: span.position,
+      length: span.length,
+      declarationPosition: symbol.declarationSpan.position,
+      declarationLength: symbol.declarationSpan.length,
+    });
   }
 
-  function invalidOperands(
+  private assertVariableAssignable(
+    name: string,
+    expected: LumeType,
+    actual: LumeType,
+    valueSpan: { position: number; length: number },
+    annotationSpan: { position: number; length: number },
+  ): Result<void, TypecheckerError> {
+    if (this.isSameType(expected, actual)) return Result.success(undefined);
+
+    return Result.failure({
+      type: "VARIABLE_TYPE_MISMATCH",
+      name,
+      expected: this.formatType(expected),
+      got: this.formatType(actual),
+      position: valueSpan.position,
+      length: valueSpan.length,
+      annotationPosition: annotationSpan.position,
+      annotationLength: annotationSpan.length,
+    });
+  }
+
+  private assertArgumentAssignable(
+    symbol: FunctionSymbol,
+    argumentIndex: number,
+    parameter: ParameterSymbol,
+    actual: LumeType,
+    span: { position: number; length: number },
+  ): Result<void, TypecheckerError> {
+    if (this.isSameType(parameter.type, actual)) return Result.success(undefined);
+
+    return Result.failure({
+      type: "ARGUMENT_TYPE_MISMATCH",
+      functionName: symbol.displayName,
+      argumentIndex,
+      parameterName: parameter.name,
+      expected: this.formatType(parameter.type),
+      got: this.formatType(actual),
+      position: span.position,
+      length: span.length,
+      parameterPosition: parameter.span.position,
+      parameterLength: parameter.span.length,
+    });
+  }
+
+  private assertFieldAssignable(
+    structName: string,
+    fieldName: string,
+    field: FieldSymbol,
+    actual: LumeType,
+    span: { position: number; length: number },
+  ): Result<void, TypecheckerError> {
+    if (this.isSameType(field.type, actual)) return Result.success(undefined);
+
+    return Result.failure({
+      type: "FIELD_TYPE_MISMATCH",
+      structName,
+      fieldName,
+      expected: this.formatType(field.type),
+      got: this.formatType(actual),
+      position: span.position,
+      length: span.length,
+      fieldPosition: field.position,
+      fieldLength: field.length,
+    });
+  }
+
+  private assertConditionAssignable(
+    construct: "if",
+    expected: LumeType,
+    actual: LumeType,
+    span: { position: number; length: number },
+  ): Result<void, TypecheckerError> {
+    if (this.isSameType(expected, actual)) return Result.success(undefined);
+
+    return Result.failure({
+      type: "CONDITION_TYPE_MISMATCH",
+      construct,
+      expected: this.formatType(expected),
+      got: this.formatType(actual),
+      position: span.position,
+      length: span.length,
+    });
+  }
+
+  private assertOperatorAssignable(
     operator: string,
-    left: TypeReference,
-    right: TypeReference,
-  ): Result<TypeReference, TypecheckerError> {
-    return err({ type: "INVALID_BINARY_OPERANDS", operator, left: formatType(left), right: formatType(right) });
-  }
-
-  function checkResultReturn(
-    currentFunction: FunctionSignature,
-    okType: TypeReference,
-    errorType: TypeReference,
-    value: Node,
-    locals: Map<string, TypeReference>,
+    side: "left" | "right" | "operand",
+    expected: LumeType,
+    actual: LumeType,
+    span: { position: number; length: number },
   ): Result<void, TypecheckerError> {
-    if (value.type !== "OK_LITERAL" && value.type !== "ERR_LITERAL") {
-      const actualType = checkExpression(value, locals, currentFunction);
-      return err({
-        type: "EXPECTED_RESULT_RETURN",
-        functionName: currentFunction.name,
-        expected: formatSignatureReturn(currentFunction),
-        got: actualType.isOk() ? formatType(actualType.unwrap()) : value.type,
-      });
-    }
+    if (this.isSameType(expected, actual)) return Result.success(undefined);
 
-    const innerType = checkExpression(value.value, locals, currentFunction);
-    if (innerType.isErr()) return innerType;
-
-    const expected = value.type === "OK_LITERAL" ? okType : errorType;
-    if (isTypeAssignable(expected, innerType.unwrap())) return ok(undefined);
-
-    return err({
-      type: "RETURN_TYPE_MISMATCH",
-      functionName: currentFunction.name,
-      expected: formatSignatureReturn(currentFunction),
-      got: formatType(innerType.unwrap()),
+    return Result.failure({
+      type: "OPERATOR_TYPE_MISMATCH",
+      operator,
+      side,
+      expected: this.formatType(expected),
+      got: this.formatType(actual),
+      position: span.position,
+      length: span.length,
     });
   }
 
-  function checkOptionReturn(
-    currentFunction: FunctionSignature,
-    optionInnerType: TypeReference,
-    value: Node,
-    locals: Map<string, TypeReference>,
-  ): Result<void, TypecheckerError> {
-    if (value.type !== "SOME_LITERAL" && value.type !== "NONE_LITERAL") {
-      const actualType = checkExpression(value, locals, currentFunction);
-      return err({
-        type: "EXPECTED_OPTION_RETURN",
-        functionName: currentFunction.name,
-        expected: formatSignatureReturn(currentFunction),
-        got: actualType.isOk() ? formatType(actualType.unwrap()) : value.type,
-      });
+  private isSameType(left: LumeType, right: LumeType): boolean {
+    if (left.kind !== right.kind) return false;
+
+    switch (left.kind) {
+      case "named":
+        return right.kind === "named" && left.name === right.name;
+
+      case "option":
+        return right.kind === "option" && this.isSameType(left.inner, right.inner);
+
+      case "result":
+        return right.kind === "result" && this.isSameType(left.inner, right.inner) && this.isSameType(left.error, right.error);
     }
-
-    if (value.type === "NONE_LITERAL") return ok(undefined);
-
-    const innerType = checkExpression(value.value, locals, currentFunction);
-    if (innerType.isErr()) return innerType;
-    if (isTypeAssignable(optionInnerType, innerType.unwrap())) return ok(undefined);
-
-    return err({
-      type: "RETURN_TYPE_MISMATCH",
-      functionName: currentFunction.name,
-      expected: formatSignatureReturn(currentFunction),
-      got: formatType(innerType.unwrap()),
-    });
   }
 
-  function getFunctionOptionInnerType(signature: FunctionSignature): TypeReference | undefined {
-    if (signature.optionType) return signature.returnType;
-    if (signature.returnType.type === "GENERIC_TYPE" && signature.returnType.name === "Option") {
-      return signature.returnType.args[0];
+  private formatType(type: LumeType): string {
+    switch (type.kind) {
+      case "named":
+        return type.name;
+
+      case "option":
+        return `Option<${this.formatType(type.inner)}>`;
+
+      case "result":
+        return `Result<${this.formatType(type.inner)}, ${this.formatType(type.error)}>`;
     }
-
-    return undefined;
   }
 
-  function getFunctionResultTypes(
-    signature: FunctionSignature,
-  ): { okType: TypeReference; errorType: TypeReference } | undefined {
-    if (signature.errorType) return { okType: signature.returnType, errorType: signature.errorType };
-    if (signature.returnType.type === "GENERIC_TYPE" && signature.returnType.name === "Result") {
-      return {
-        okType: signature.returnType.args[0] as TypeReference,
-        errorType: signature.returnType.args[1] as TypeReference,
-      };
+  private isNumericOperator(operator: string): boolean {
+    return ["+", "-", "*", "/", "%", "**"].includes(operator);
+  }
+
+  private isComparisonOperator(operator: string): boolean {
+    return ["==", "!=", "<", "<=", ">", ">="].includes(operator);
+  }
+
+  private isLogicalOperator(operator: string): boolean {
+    return ["&&", "||"].includes(operator);
+  }
+
+  private spanForNode(node: Node): { position: number; length: number } {
+    switch (node.type) {
+      case "IDENTIFIER":
+      case "NUMBER_LITERAL":
+      case "STRING_LITERAL":
+      case "BOOLEAN_LITERAL":
+        return this.spanForLiteralNode(node);
+
+      case "UNARY_EXPRESSION":
+        return this.spanForUnaryExpression(node);
+
+      case "BINARY_EXPRESSION":
+        return this.spanForBinaryExpression(node);
+
+      case "CALL_EXPRESSION":
+        return { position: node.position, length: node.length };
+
+      case "SCOPED_ACCESS_EXPRESSION":
+      case "MEMBER_ACCESS_EXPRESSION": {
+        const object = this.spanForNode(node.object);
+        return { position: object.position, length: node.memberPosition + node.memberLength - object.position };
+      }
+
+      case "STRUCT_LITERAL_EXPRESSION":
+        return { position: node.typeNamePosition, length: node.typeNameLength };
+
+      case "VARIABLE_DECLARATION":
+        return this.spanForVariableDeclaration(node);
+
+      case "TYPE_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "TYPE_FIELD":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "FUNCTION_DECLARATION":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "FUNCTION_PARAMETER":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "RETURN_STATEMENT":
+        return { position: node.position, length: node.length };
+
+      case "EXPRESSION_STATEMENT":
+        return this.spanForNode(node.value);
+
+      case "STRUCT_LITERAL_FIELD":
+        return { position: node.namePosition, length: node.nameLength };
+
+      case "BLOCK_STATEMENT":
+        return this.spanForBlockStatement(node);
+
+      case "IF_STATEMENT":
+        return this.spanForIfStatement(node);
+
+      case "PROGRAM":
+        return this.spanForProgram(node);
     }
-
-    return undefined;
   }
 
-  function formatSignatureReturn(signature: FunctionSignature): string {
-    if (signature.optionType) return `${formatType(signature.returnType)} ?`;
-    if (!signature.errorType) return formatType(signature.returnType);
-
-    return `${formatType(signature.returnType)} ? ${formatType(signature.errorType)}`;
+  private spanForLiteralNode(node: IdentifierNode | NumberLiteralNode | StringLiteralNode | BooleanLiteralNode): {
+    position: number;
+    length: number;
+  } {
+    return { position: node.position, length: node.length };
   }
 
-  function hasReturnStatement(body: Node[]): boolean {
-    return body.some((statement) => statement.type === "RETURN_STATEMENT");
+  private spanForUnaryExpression(node: UnaryExpressionNode): { position: number; length: number } {
+    const value = this.spanForNode(node.value);
+    return { position: node.position, length: value.position + value.length - node.position };
   }
 
-  if (ast.type !== "PROGRAM") return err({ type: "EXPECTED_PROGRAM", got: ast.type });
-
-  const collectedStructs = collectStructs(ast.body);
-  if (collectedStructs.isErr()) return collectedStructs;
-
-  const collectedEnums = collectEnums(ast.body);
-  if (collectedEnums.isErr()) return collectedEnums;
-
-  const checkedStructs = validateStructFields();
-  if (checkedStructs.isErr()) return checkedStructs;
-
-  const checkedEnums = validateEnumVariants();
-  if (checkedEnums.isErr()) return checkedEnums;
-
-  const impls = collectTraitImplementations(ast.body);
-  if (impls.isErr()) return impls;
-
-  const signatures = collectFunctionSignatures(ast.body);
-  if (signatures.isErr()) return signatures;
-
-  const implMethods = collectImplMethods(ast.body);
-  if (implMethods.isErr()) return implMethods;
-
-  const main = validateMainFunction();
-  if (main.isErr()) return main;
-
-  for (const statement of ast.body) {
-    const checked = checkStatement(statement, null, new Map());
-    if (checked.isErr()) return checked;
+  private spanForBinaryExpression(node: BinaryExpressionNode): { position: number; length: number } {
+    const left = this.spanForNode(node.left);
+    const right = this.spanForNode(node.right);
+    return { position: left.position, length: right.position + right.length - left.position };
   }
 
-  return ok(ast);
+  private spanForVariableDeclaration(node: VariableDeclarationNode): { position: number; length: number } {
+    return { position: node.namePosition, length: node.nameLength };
+  }
+
+  private spanForBlockStatement(node: BlockStatementNode): { position: number; length: number } {
+    node.body;
+    return { position: 0, length: 1 };
+  }
+
+  private spanForIfStatement(node: IfStatementNode): { position: number; length: number } {
+    return this.spanForNode(node.condition);
+  }
+
+  private spanForProgram(node: ProgramNode): { position: number; length: number } {
+    node.body;
+    return { position: 0, length: 1 };
+  }
 }
