@@ -1,5 +1,7 @@
 import { Result } from "@punpun-dev/ts-result";
 import type {
+  AssignmentStatementNode,
+  AssignmentTargetNode,
   BinaryExpressionNode,
   BlockStatementNode,
   BooleanLiteralNode,
@@ -45,6 +47,9 @@ export class Transpiler {
 
       case "VARIABLE_DECLARATION":
         return this.transpileVariableDeclaration(node, depth);
+
+      case "ASSIGNMENT_STATEMENT":
+        return this.transpileAssignmentStatement(node, depth);
 
       case "RETURN_STATEMENT":
         return this.transpileReturnStatement(node, depth);
@@ -125,6 +130,26 @@ export class Transpiler {
     return Result.success(`${this.indent(depth)}let ${node.name} = ${value.unwrapOrThrow()};`);
   }
 
+  private transpileAssignmentStatement(node: AssignmentStatementNode, depth: number): Result<string, TranspilerError> {
+    const target = this.transpileAssignmentTarget(node.target);
+    if (target.isFailure()) return target;
+
+    const value = this.transpileExpression(node.value);
+    if (value.isFailure()) return value;
+
+    return Result.success(`${this.indent(depth)}${target.unwrapOrThrow()} ${node.operator} ${value.unwrapOrThrow()};`);
+  }
+
+  private transpileAssignmentTarget(node: AssignmentTargetNode): Result<string, TranspilerError> {
+    switch (node.type) {
+      case "IDENTIFIER":
+        return this.transpileIdentifier(node);
+
+      case "MEMBER_ACCESS_EXPRESSION":
+        return this.transpileMemberAccessExpression(node);
+    }
+  }
+
   private transpileBlockStatement(node: BlockStatementNode, depth: number): Result<string, TranspilerError> {
     return this.transpileBlock(node.body, depth);
   }
@@ -141,7 +166,10 @@ export class Transpiler {
     return Result.success(lines.join("\n"));
   }
 
-  private transpileReturnStatement(node: Extract<Node, { type: "RETURN_STATEMENT" }>, depth: number): Result<string, TranspilerError> {
+  private transpileReturnStatement(
+    node: Extract<Node, { type: "RETURN_STATEMENT" }>,
+    depth: number,
+  ): Result<string, TranspilerError> {
     if (!node.value) return Result.success(`${this.indent(depth)}return;`);
 
     const value = this.transpileExpression(node.value);

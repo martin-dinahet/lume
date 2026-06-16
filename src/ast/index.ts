@@ -1,4 +1,7 @@
 export type {
+  AssignmentOperator,
+  AssignmentStatementNode,
+  AssignmentTargetNode,
   BinaryExpressionNode,
   BlockStatementNode,
   BooleanLiteralNode,

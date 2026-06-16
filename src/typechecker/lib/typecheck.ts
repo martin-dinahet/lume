@@ -1,6 +1,8 @@
 import { Option } from "@punpun-dev/ts-option";
 import { Result } from "@punpun-dev/ts-result";
 import type {
+  AssignmentStatementNode,
+  AssignmentTargetNode,
   BinaryExpressionNode,
   BlockStatementNode,
   BooleanLiteralNode,
@@ -22,8 +24,8 @@ import type {
 } from "../../ast";
 import { BOOLEAN_TYPE, LUME_TYPES, NUMBER_TYPE, STRING_TYPE, VOID_TYPE } from "../constants/lume-types";
 import type { FunctionId, FunctionKind, FunctionSymbol, ParameterSymbol, ResolvedCall } from "../types/function-symbol";
-import type { LumeType } from "../types/lume-type";
 import type { LocalBinding } from "../types/local-binding";
+import type { LumeType } from "../types/lume-type";
 import type { TypecheckerError } from "../types/typechecker-error";
 
 type Scope = {
@@ -39,6 +41,13 @@ type FieldSymbol = {
   type: LumeType;
   position: number;
   length: number;
+};
+
+type AssignmentTarget = {
+  name: string;
+  type: LumeType;
+  span: { position: number; length: number };
+  declarationSpan: { position: number; length: number };
 };
 
 export class Typechecker {
@@ -248,7 +257,11 @@ export class Typechecker {
     return Result.success(symbol);
   }
 
-  private checkStatement(node: Node, scope: Scope, context: FunctionContext | undefined): Result<void, TypecheckerError> {
+  private checkStatement(
+    node: Node,
+    scope: Scope,
+    context: FunctionContext | undefined,
+  ): Result<void, TypecheckerError> {
     switch (node.type) {
       case "TYPE_DECLARATION":
         return Result.success(undefined);
@@ -259,6 +272,9 @@ export class Typechecker {
       case "VARIABLE_DECLARATION":
         return this.checkVariableDeclaration(node, scope);
 
+      case "ASSIGNMENT_STATEMENT":
+        return this.checkAssignmentStatement(node, scope);
+
       case "BLOCK_STATEMENT":
         return this.checkStatements(node.body, this.createChildScope(scope), context);
 
@@ -266,7 +282,12 @@ export class Typechecker {
         const conditionType = this.checkExpression(node.condition, scope);
         if (conditionType.isFailure()) return conditionType;
 
-        const assignable = this.assertConditionAssignable("if", BOOLEAN_TYPE, conditionType.unwrapOrThrow(), this.spanForNode(node.condition));
+        const assignable = this.assertConditionAssignable(
+          "if",
+          BOOLEAN_TYPE,
+          conditionType.unwrapOrThrow(),
+          this.spanForNode(node.condition),
+        );
         if (assignable.isFailure()) return assignable;
 
         return this.checkStatements(node.thenBody, this.createChildScope(scope), context);
@@ -356,7 +377,8 @@ export class Typechecker {
     scope: Scope,
     context: FunctionContext | undefined,
   ): Result<void, TypecheckerError> {
-    if (!context) return Result.failure({ type: "RETURN_OUTSIDE_FUNCTION", position: node.position, length: node.length });
+    if (!context)
+      return Result.failure({ type: "RETURN_OUTSIDE_FUNCTION", position: node.position, length: node.length });
 
     if (!node.value) {
       if (this.isSameType(context.symbol.returnType, VOID_TYPE)) return Result.success(undefined);
@@ -431,6 +453,107 @@ export class Typechecker {
     return Result.success(undefined);
   }
 
+  private checkAssignmentStatement(node: AssignmentStatementNode, scope: Scope): Result<void, TypecheckerError> {
+    const target = this.resolveAssignmentTarget(node.target, scope);
+    if (target.isFailure()) return target;
+    const resolvedTarget = target.unwrapOrThrow();
+
+    const valueType = this.checkExpression(node.value, scope);
+    if (valueType.isFailure()) return valueType;
+
+    if (node.operator === "=") {
+      return this.assertAssignmentAssignable(resolvedTarget, valueType.unwrapOrThrow(), this.spanForNode(node.value));
+    }
+
+    const targetAssignable = this.assertOperatorAssignable(
+      node.operator,
+      "left",
+      NUMBER_TYPE,
+      resolvedTarget.type,
+      resolvedTarget.span,
+    );
+    if (targetAssignable.isFailure()) return targetAssignable;
+
+    return this.assertOperatorAssignable(
+      node.operator,
+      "right",
+      NUMBER_TYPE,
+      valueType.unwrapOrThrow(),
+      this.spanForNode(node.value),
+    );
+  }
+
+  private resolveAssignmentTarget(
+    node: AssignmentTargetNode,
+    scope: Scope,
+  ): Result<AssignmentTarget, TypecheckerError> {
+    switch (node.type) {
+      case "IDENTIFIER": {
+        const local = this.lookupBinding(scope, node.name);
+        if (local.isSome()) {
+          const binding = local.value;
+
+          return Result.success({
+            name: node.name,
+            type: binding.type,
+            span: { position: node.position, length: node.length },
+            declarationSpan: { position: binding.position, length: binding.length },
+          });
+        }
+
+        return Result.failure({
+          type: "UNKNOWN_IDENTIFIER",
+          name: node.name,
+          position: node.position,
+          length: node.length,
+        });
+      }
+
+      case "MEMBER_ACCESS_EXPRESSION": {
+        const receiverType = this.checkExpression(node.object, scope);
+        if (receiverType.isFailure()) return receiverType;
+
+        const receiver = receiverType.unwrapOrThrow();
+        if (receiver.kind !== "named") {
+          return Result.failure({
+            type: "INVALID_RECEIVER",
+            receiver: this.formatType(receiver),
+            position: node.memberPosition,
+            length: node.memberLength,
+          });
+        }
+
+        const fields = this.fieldsByType.get(receiver.name);
+        if (!fields) {
+          return Result.failure({
+            type: "INVALID_RECEIVER",
+            receiver: this.formatType(receiver),
+            position: node.memberPosition,
+            length: node.memberLength,
+          });
+        }
+
+        const field = fields.get(node.member);
+        if (!field) {
+          return Result.failure({
+            type: "UNKNOWN_FIELD",
+            field: node.member,
+            receiver: receiver.name,
+            position: node.memberPosition,
+            length: node.memberLength,
+          });
+        }
+
+        return Result.success({
+          name: `${receiver.name}.${node.member}`,
+          type: field.type,
+          span: { position: node.memberPosition, length: node.memberLength },
+          declarationSpan: { position: field.position, length: field.length },
+        });
+      }
+    }
+  }
+
   private checkExpression(node: Node, scope: Scope): Result<LumeType, TypecheckerError> {
     switch (node.type) {
       case "NUMBER_LITERAL":
@@ -446,14 +569,25 @@ export class Typechecker {
         const local = this.lookupBinding(scope, node.name);
         return local.isSome()
           ? Result.success(local.value.type)
-          : Result.failure({ type: "UNKNOWN_IDENTIFIER", name: node.name, position: node.position, length: node.length });
+          : Result.failure({
+              type: "UNKNOWN_IDENTIFIER",
+              name: node.name,
+              position: node.position,
+              length: node.length,
+            });
       }
 
       case "UNARY_EXPRESSION": {
         const valueType = this.checkExpression(node.value, scope);
         if (valueType.isFailure()) return valueType;
 
-        const assignable = this.assertOperatorAssignable(node.operator, "operand", BOOLEAN_TYPE, valueType.unwrapOrThrow(), this.spanForNode(node.value));
+        const assignable = this.assertOperatorAssignable(
+          node.operator,
+          "operand",
+          BOOLEAN_TYPE,
+          valueType.unwrapOrThrow(),
+          this.spanForNode(node.value),
+        );
         if (assignable.isFailure()) return assignable;
 
         return Result.success(BOOLEAN_TYPE);
@@ -487,27 +621,57 @@ export class Typechecker {
     if (rightType.isFailure()) return rightType;
 
     if (this.isNumericOperator(node.operator)) {
-      const leftAssignable = this.assertOperatorAssignable(node.operator, "left", NUMBER_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+      const leftAssignable = this.assertOperatorAssignable(
+        node.operator,
+        "left",
+        NUMBER_TYPE,
+        leftType.unwrapOrThrow(),
+        this.spanForNode(node.left),
+      );
       if (leftAssignable.isFailure()) return leftAssignable;
 
-      const rightAssignable = this.assertOperatorAssignable(node.operator, "right", NUMBER_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      const rightAssignable = this.assertOperatorAssignable(
+        node.operator,
+        "right",
+        NUMBER_TYPE,
+        rightType.unwrapOrThrow(),
+        this.spanForNode(node.right),
+      );
       if (rightAssignable.isFailure()) return rightAssignable;
 
       return Result.success(NUMBER_TYPE);
     }
 
     if (this.isLogicalOperator(node.operator)) {
-      const leftAssignable = this.assertOperatorAssignable(node.operator, "left", BOOLEAN_TYPE, leftType.unwrapOrThrow(), this.spanForNode(node.left));
+      const leftAssignable = this.assertOperatorAssignable(
+        node.operator,
+        "left",
+        BOOLEAN_TYPE,
+        leftType.unwrapOrThrow(),
+        this.spanForNode(node.left),
+      );
       if (leftAssignable.isFailure()) return leftAssignable;
 
-      const rightAssignable = this.assertOperatorAssignable(node.operator, "right", BOOLEAN_TYPE, rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      const rightAssignable = this.assertOperatorAssignable(
+        node.operator,
+        "right",
+        BOOLEAN_TYPE,
+        rightType.unwrapOrThrow(),
+        this.spanForNode(node.right),
+      );
       if (rightAssignable.isFailure()) return rightAssignable;
 
       return Result.success(BOOLEAN_TYPE);
     }
 
     if (this.isComparisonOperator(node.operator)) {
-      const sameType = this.assertOperatorAssignable(node.operator, "right", leftType.unwrapOrThrow(), rightType.unwrapOrThrow(), this.spanForNode(node.right));
+      const sameType = this.assertOperatorAssignable(
+        node.operator,
+        "right",
+        leftType.unwrapOrThrow(),
+        rightType.unwrapOrThrow(),
+        this.spanForNode(node.right),
+      );
       if (sameType.isFailure()) return sameType;
 
       return Result.success(BOOLEAN_TYPE);
@@ -546,7 +710,13 @@ export class Typechecker {
 
       const actual = this.checkExpression(arg, scope);
       if (actual.isFailure()) return actual;
-      const assignable = this.assertArgumentAssignable(resolved.symbol, index, expected, actual.unwrapOrThrow(), this.spanForNode(arg));
+      const assignable = this.assertArgumentAssignable(
+        resolved.symbol,
+        index,
+        expected,
+        actual.unwrapOrThrow(),
+        this.spanForNode(arg),
+      );
       if (assignable.isFailure()) return assignable;
     }
 
@@ -565,7 +735,13 @@ export class Typechecker {
     if (callee.type === "IDENTIFIER") {
       const symbol = this.lookupFunctionSymbol(this.functionsByKey.get(callee.name));
       if (symbol) return Result.success({ symbol });
-      return Result.failure({ type: "UNKNOWN_FUNCTION", name: callee.name, kind: "plain", position: callee.position, length: callee.length });
+      return Result.failure({
+        type: "UNKNOWN_FUNCTION",
+        name: callee.name,
+        kind: "plain",
+        position: callee.position,
+        length: callee.length,
+      });
     }
 
     if (callee.type === "SCOPED_ACCESS_EXPRESSION") {
@@ -635,7 +811,10 @@ export class Typechecker {
     return functionName.namespace ? `${functionName.namespace}$${functionName.name}` : functionName.name;
   }
 
-  private checkMemberAccessExpression(node: MemberAccessExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+  private checkMemberAccessExpression(
+    node: MemberAccessExpressionNode,
+    scope: Scope,
+  ): Result<LumeType, TypecheckerError> {
     const receiverType = this.checkExpression(node.object, scope);
     if (receiverType.isFailure()) return receiverType;
 
@@ -673,7 +852,10 @@ export class Typechecker {
     return Result.success(field.type);
   }
 
-  private checkStructLiteralExpression(node: StructLiteralExpressionNode, scope: Scope): Result<LumeType, TypecheckerError> {
+  private checkStructLiteralExpression(
+    node: StructLiteralExpressionNode,
+    scope: Scope,
+  ): Result<LumeType, TypecheckerError> {
     const type = this.types.get(node.typeName);
     if (!type || type.builtin) {
       return Result.failure({
@@ -710,7 +892,13 @@ export class Typechecker {
 
       const valueType = this.checkExpression(field.value, scope);
       if (valueType.isFailure()) return valueType;
-      const assignable = this.assertFieldAssignable(node.typeName, field.name, declaredField, valueType.unwrapOrThrow(), this.spanForNode(field.value));
+      const assignable = this.assertFieldAssignable(
+        node.typeName,
+        field.name,
+        declaredField,
+        valueType.unwrapOrThrow(),
+        this.spanForNode(field.value),
+      );
       if (assignable.isFailure()) return assignable;
     }
 
@@ -821,6 +1009,25 @@ export class Typechecker {
     });
   }
 
+  private assertAssignmentAssignable(
+    target: AssignmentTarget,
+    actual: LumeType,
+    valueSpan: { position: number; length: number },
+  ): Result<void, TypecheckerError> {
+    if (this.isSameType(target.type, actual)) return Result.success(undefined);
+
+    return Result.failure({
+      type: "ASSIGNMENT_TYPE_MISMATCH",
+      target: target.name,
+      expected: this.formatType(target.type),
+      got: this.formatType(actual),
+      position: valueSpan.position,
+      length: valueSpan.length,
+      declarationPosition: target.declarationSpan.position,
+      declarationLength: target.declarationSpan.length,
+    });
+  }
+
   private assertArgumentAssignable(
     symbol: FunctionSymbol,
     argumentIndex: number,
@@ -915,7 +1122,11 @@ export class Typechecker {
         return right.kind === "option" && this.isSameType(left.inner, right.inner);
 
       case "result":
-        return right.kind === "result" && this.isSameType(left.inner, right.inner) && this.isSameType(left.error, right.error);
+        return (
+          right.kind === "result" &&
+          this.isSameType(left.inner, right.inner) &&
+          this.isSameType(left.error, right.error)
+        );
     }
   }
 
@@ -973,6 +1184,9 @@ export class Typechecker {
       case "VARIABLE_DECLARATION":
         return this.spanForVariableDeclaration(node);
 
+      case "ASSIGNMENT_STATEMENT":
+        return this.spanForAssignmentStatement(node);
+
       case "TYPE_DECLARATION":
         return { position: node.namePosition, length: node.nameLength };
 
@@ -1025,6 +1239,12 @@ export class Typechecker {
 
   private spanForVariableDeclaration(node: VariableDeclarationNode): { position: number; length: number } {
     return { position: node.namePosition, length: node.nameLength };
+  }
+
+  private spanForAssignmentStatement(node: AssignmentStatementNode): { position: number; length: number } {
+    const target = this.spanForNode(node.target);
+    const value = this.spanForNode(node.value);
+    return { position: target.position, length: value.position + value.length - target.position };
   }
 
   private spanForBlockStatement(node: BlockStatementNode): { position: number; length: number } {

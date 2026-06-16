@@ -1,5 +1,5 @@
 import { Result } from "@punpun-dev/ts-result";
-import { Compiler, type CompileError } from "./compiler";
+import { type CompileError, Compiler } from "./compiler";
 import { DiagnosticFormatter } from "./diagnostics";
 
 type RuntimeError = {

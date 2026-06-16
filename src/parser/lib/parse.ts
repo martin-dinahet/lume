@@ -1,6 +1,9 @@
 import { Option } from "@punpun-dev/ts-option";
 import { Result } from "@punpun-dev/ts-result";
 import type {
+  AssignmentOperator,
+  AssignmentStatementNode,
+  AssignmentTargetNode,
   BinaryExpressionNode,
   BlockStatementNode,
   BooleanLiteralNode,
@@ -29,6 +32,16 @@ import type { Token, TokenType } from "../../tokenizer";
 import { BINARY_OPERATORS } from "../constants/binary-operators";
 import { PRECEDENCE } from "../constants/precedence";
 import type { ParserError } from "../types/parser-error";
+
+const ASSIGNMENT_OPERATORS = new Map<TokenType, AssignmentOperator>([
+  ["ASSIGN_SYMBOL", "="],
+  ["ADD_ASSIGN_SYMBOL", "+="],
+  ["SUB_ASSIGN_SYMBOL", "-="],
+  ["MUL_ASSIGN_SYMBOL", "*="],
+  ["DIV_ASSIGN_SYMBOL", "/="],
+  ["MOD_ASSIGN_SYMBOL", "%="],
+  ["POW_ASSIGN_SYMBOL", "**="],
+]);
 
 export class Parser {
   private position = 0;
@@ -272,7 +285,9 @@ export class Parser {
       return Result.failure({
         type: "UNEXPECTED_TOKEN",
         expected: "COLON_SYMBOL",
-        got: this.current().isSome() ? this.unwrapOption(this.current(), "Cannot parse parameter.").type : "RPAREN_SYMBOL",
+        got: this.current().isSome()
+          ? this.unwrapOption(this.current(), "Cannot parse parameter.").type
+          : "RPAREN_SYMBOL",
         position: nameToken.position,
         length: nameToken.value.length,
       });
@@ -404,14 +419,48 @@ export class Parser {
     });
   }
 
-  private parseExpressionStatement(): Result<ExpressionStatementNode, ParserError> {
+  private parseExpressionStatement(): Result<AssignmentStatementNode | ExpressionStatementNode, ParserError> {
     const value = this.parseExpression();
     if (value.isFailure()) return value;
+    const expression = value.unwrapOrThrow();
+
+    const operatorToken = this.current();
+    if (operatorToken.isSome() && ASSIGNMENT_OPERATORS.has(operatorToken.value.type)) {
+      if (!this.isAssignmentTarget(expression)) {
+        const span = this.spanForParsedNode(expression);
+        return Result.failure({
+          type: "UNEXPECTED_TOKEN",
+          expected: "assignment target",
+          got: "expression",
+          position: span.position,
+          length: span.length,
+        });
+      }
+
+      const operator = this.advance();
+      const assignedValue = this.parseExpression();
+      if (assignedValue.isFailure()) return assignedValue;
+
+      const semicolon = this.consume("SEMICOLON_SYMBOL");
+      if (semicolon.isFailure()) return semicolon;
+
+      return Result.success({
+        type: "ASSIGNMENT_STATEMENT",
+        target: expression,
+        operator: this.unwrapOption(
+          Option.fromNullable(ASSIGNMENT_OPERATORS.get(operator.type)),
+          "Cannot parse an unknown assignment operator.",
+        ),
+        operatorPosition: operator.position,
+        operatorLength: operator.value.length,
+        value: assignedValue.unwrapOrThrow(),
+      });
+    }
 
     const semicolon = this.consume("SEMICOLON_SYMBOL");
     if (semicolon.isFailure()) return semicolon;
 
-    return Result.success({ type: "EXPRESSION_STATEMENT", value: value.unwrapOrThrow() });
+    return Result.success({ type: "EXPRESSION_STATEMENT", value: expression });
   }
 
   private parseBlockBody(): Result<Node[], ParserError> {
@@ -621,7 +670,8 @@ export class Parser {
     }
 
     const token = this.current();
-    if (token.isNone()) return Result.failure({ type: "UNEXPECTED_EOF", expected: "expression", position: this.eofPosition() });
+    if (token.isNone())
+      return Result.failure({ type: "UNEXPECTED_EOF", expected: "expression", position: this.eofPosition() });
 
     const current = this.unwrapOption(token, "Cannot parse an empty expression.");
     return Result.failure({
@@ -701,6 +751,11 @@ export class Parser {
       }
       case "STRUCT_LITERAL_EXPRESSION":
         return { position: node.typeNamePosition, length: node.typeNameLength };
+      case "ASSIGNMENT_STATEMENT": {
+        const target = this.spanForParsedNode(node.target);
+        const value = this.spanForParsedNode(node.value);
+        return { position: target.position, length: value.position + value.length - target.position };
+      }
       case "VARIABLE_DECLARATION":
         return { position: node.namePosition, length: node.nameLength };
       case "TYPE_DECLARATION":
@@ -721,6 +776,10 @@ export class Parser {
       case "STRUCT_LITERAL_FIELD":
         return { position: 0, length: 1 };
     }
+  }
+
+  private isAssignmentTarget(node: Node): node is AssignmentTargetNode {
+    return node.type === "IDENTIFIER" || node.type === "MEMBER_ACCESS_EXPRESSION";
   }
 
   private unwrapOption<T>(option: Option<T>, message: string): T {

@@ -35,7 +35,14 @@ export type TypecheckerError =
   | { type: "UNKNOWN_IDENTIFIER"; name: string; position: number; length: number }
   | { type: "UNKNOWN_TYPE"; name: string; position: number; length: number }
   | { type: "UNKNOWN_FIELD"; field: string; receiver: string; position: number; length: number }
-  | { type: "UNKNOWN_FUNCTION"; name: string; kind: "plain" | "scoped" | "method"; receiver?: string; position: number; length: number }
+  | {
+      type: "UNKNOWN_FUNCTION";
+      name: string;
+      kind: "plain" | "scoped" | "method";
+      receiver?: string;
+      position: number;
+      length: number;
+    }
   | { type: "INVALID_CALL_TARGET"; position: number; length: number }
   | {
       type: "WRONG_ARGUMENT_COUNT";
@@ -67,7 +74,15 @@ export type TypecheckerError =
       declarationPosition: number;
       declarationLength: number;
     }
-  | { type: "MISSING_STRUCT_FIELD"; name: string; structName: string; position: number; length: number; declarationPosition: number; declarationLength: number }
+  | {
+      type: "MISSING_STRUCT_FIELD";
+      name: string;
+      structName: string;
+      position: number;
+      length: number;
+      declarationPosition: number;
+      declarationLength: number;
+    }
   | { type: "DUPLICATE_STRUCT_FIELD"; name: string; position: number; length: number }
   | {
       type: "RETURN_TYPE_MISMATCH";
@@ -88,6 +103,16 @@ export type TypecheckerError =
       length: number;
       annotationPosition: number;
       annotationLength: number;
+    }
+  | {
+      type: "ASSIGNMENT_TYPE_MISMATCH";
+      target: string;
+      expected: string;
+      got: string;
+      position: number;
+      length: number;
+      declarationPosition: number;
+      declarationLength: number;
     }
   | {
       type: "ARGUMENT_TYPE_MISMATCH";

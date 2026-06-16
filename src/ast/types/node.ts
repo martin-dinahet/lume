@@ -10,6 +10,7 @@ export type Node =
   | BlockStatementNode
   | IfStatementNode
   | ReturnStatementNode
+  | AssignmentStatementNode
   | ExpressionStatementNode
   | BinaryExpressionNode
   | UnaryExpressionNode
@@ -92,6 +93,19 @@ export type ReturnStatementNode = {
 
 export type ExpressionStatementNode = {
   type: "EXPRESSION_STATEMENT";
+  value: Node;
+};
+
+export type AssignmentOperator = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=";
+
+export type AssignmentTargetNode = IdentifierNode | MemberAccessExpressionNode;
+
+export type AssignmentStatementNode = {
+  type: "ASSIGNMENT_STATEMENT";
+  target: AssignmentTargetNode;
+  operator: AssignmentOperator;
+  operatorPosition: number;
+  operatorLength: number;
   value: Node;
 };
 

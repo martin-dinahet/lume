@@ -263,6 +263,20 @@ export class DiagnosticFormatter {
               ],
             };
 
+          case "ASSIGNMENT_TYPE_MISMATCH":
+            return {
+              severity: "error",
+              message: `cannot assign \`${error.error.got}\` to \`${error.error.target}\`, which is \`${error.error.expected}\``,
+              primary: { position: error.error.position, length: error.error.length },
+              notes: [
+                {
+                  position: error.error.declarationPosition,
+                  length: error.error.declarationLength,
+                  label: `\`${error.error.target}\` is declared as \`${error.error.expected}\` here`,
+                },
+              ],
+            };
+
           case "ARGUMENT_TYPE_MISMATCH":
             return {
               severity: "error",
@@ -330,10 +344,13 @@ export class DiagnosticFormatter {
         };
     }
   }
-
 }
 
-function unknownFunctionMessage(error: { name: string; kind: "plain" | "scoped" | "method"; receiver?: string }): string {
+function unknownFunctionMessage(error: {
+  name: string;
+  kind: "plain" | "scoped" | "method";
+  receiver?: string;
+}): string {
   switch (error.kind) {
     case "plain":
       return `unknown function \`${error.name}\``;
@@ -363,6 +380,8 @@ function helpForUnexpectedEof(expected: string): string[] {
       return ["terminate the assignment with `;`"];
     case "expression":
       return ["add a number, string, boolean, identifier, call, struct literal, or parenthesized expression here"];
+    case "assignment target":
+      return ["assign to a local variable or struct field, for example `name = value;` or `value.field = value;`"];
     case "RPAREN_SYMBOL":
       return ["close the parenthesized expression with `)`"];
     case "RBRACE_SYMBOL":
@@ -411,6 +430,12 @@ function readableToken(value: string): string {
     ["DIV_SYMBOL", "`/`"],
     ["MOD_SYMBOL", "`%`"],
     ["POW_SYMBOL", "`**`"],
+    ["ADD_ASSIGN_SYMBOL", "`+=`"],
+    ["SUB_ASSIGN_SYMBOL", "`-=`"],
+    ["MUL_ASSIGN_SYMBOL", "`*=`"],
+    ["DIV_ASSIGN_SYMBOL", "`/=`"],
+    ["MOD_ASSIGN_SYMBOL", "`%=`"],
+    ["POW_ASSIGN_SYMBOL", "`**=`"],
     ["QUESTION_SYMBOL", "`?`"],
     ["SCOPE_SYMBOL", "`::`"],
     ["DOT_SYMBOL", "`.`"],
@@ -427,6 +452,7 @@ function readableToken(value: string): string {
   const readable = readableTokens.get(value);
   if (readable) return readable;
   if (value === "expression") return "expression";
+  if (value === "assignment target") return "assignment target";
   if (value === "statement") return "statement";
 
   return value
