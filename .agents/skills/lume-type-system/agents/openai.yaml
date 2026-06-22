@@ -1,3 +1,0 @@
-display_name: Lume Types
-short_description: Add or refine Lume typechecking, scope, annotations, and semantic errors.
-default_prompt: Update Lume semantic analysis while keeping type errors precise and diagnostics useful.

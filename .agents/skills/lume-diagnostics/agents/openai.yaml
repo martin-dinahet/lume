@@ -1,3 +1,0 @@
-display_name: Lume Diagnostics
-short_description: Keep Lume compiler errors structured, precise, and readable.
-default_prompt: Add or refine Lume diagnostics for compiler errors, preserving accurate spans and helpful messages.

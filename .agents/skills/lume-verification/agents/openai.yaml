@@ -1,3 +1,0 @@
-display_name: Lume Verify
-short_description: Validate Lume feature changes with tests and CLI checks.
-default_prompt: Verify a Lume language change through tests, linting, and focused CLI samples.

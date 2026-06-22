@@ -1,3 +1,0 @@
-display_name: Lume Syntax
-short_description: Add or change Lume tokens, AST nodes, grammar, and precedence.
-default_prompt: Modify Lume syntax/parser behavior and keep source spans, AST contracts, and diagnostics coherent.
